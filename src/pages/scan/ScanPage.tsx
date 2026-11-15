@@ -11,7 +11,16 @@ import {
   Send,
   Globe,
 } from 'lucide-react';
+import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
+import { db } from '../../services/firebase.ts';
+import {
+  FALLBACK_ISSUE_CATEGORIES,
+  generateIdBrowser,
+  generateSecureTokenBrowser,
+  isJsonResponse,
+  sha256HexBrowser,
+} from '../../services/tagFallback.ts';
 import type { LanguageCode } from '../../types/index.ts';
 
 interface ScanPayload {
@@ -78,16 +87,66 @@ export function ScanPage() {
   useEffect(() => {
     if (!publicToken) return;
     setLoading(true);
-    fetch(`/api/scan/${encodeURIComponent(publicToken)}`)
-      .then(async (r) => {
-        const d = (await r.json()) as ScanPayload & { error?: string };
-        if (!r.ok && !d.found) {
-          throw new Error(d.message || d.error || 'Tag not found');
+    setError('');
+    (async () => {
+      try {
+        const res = await fetch(`/api/scan/${encodeURIComponent(publicToken)}`);
+        if (isJsonResponse(res)) {
+          const d = (await res.json()) as ScanPayload & { error?: string };
+          if (!res.ok && !d.found) {
+            throw new Error(d.message || d.error || 'Tag not found');
+          }
+          setScanData(d);
+          return;
         }
-        setScanData(d);
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Scan failed'))
-      .finally(() => setLoading(false));
+
+        // Static host fallback: read zero-PII publicTagIndex directly from Cloud Firestore
+        const tokenHash = await sha256HexBrowser(publicToken);
+        const snap = await getDoc(doc(db, 'publicTagIndex', tokenHash));
+        if (!snap.exists()) {
+          throw new Error('This CarPing QR tag was not recognized.');
+        }
+        const pub = snap.data() as Record<string, unknown>;
+        if (pub.status !== 'active') {
+          setScanData({
+            found: true,
+            active: false,
+            status: String(pub.status || 'inactive'),
+            tagId: String(pub.tagId || ''),
+            message:
+              pub.status === 'pending_activation'
+                ? 'This CarPing sticker has not been activated by its owner yet.'
+                : 'This CarPing QR tag is currently paused, lost, or revoked.',
+          });
+          return;
+        }
+
+        setScanData({
+          found: true,
+          active: true,
+          status: 'active',
+          tagId: String(pub.tagId || ''),
+          vehicle: {
+            vehicleType: String(pub.vehicleType || 'car'),
+            brand: String(pub.brand || 'Vehicle'),
+            model: String(pub.model || ''),
+            colour: String(pub.colour || ''),
+            publicDescription: String(pub.publicDescription || ''),
+          },
+          capabilities: {
+            allowAnonymousMessages: pub.allowAnonymousMessages !== false,
+            allowMaskedCalls: false,
+            maskedCallingConfigured: false,
+            allowEmergency: pub.allowEmergency !== false,
+          },
+          issueCategories: FALLBACK_ISSUE_CATEGORIES,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Scan failed');
+      } finally {
+        setLoading(false);
+      }
+    })();
   }, [publicToken]);
 
   const handleSubmitAlert = async (e: React.FormEvent) => {
@@ -97,21 +156,145 @@ export function ScanPage() {
     setError('');
     try {
       const cat = scanData?.issueCategories?.find((c) => c.label === selectedIssue);
+      const urgency = cat?.defaultUrgency || 'medium';
       const res = await fetch(`/api/scan/${encodeURIComponent(publicToken)}/alert`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           issueCategory: selectedIssue,
-          urgency: cat?.defaultUrgency || 'medium',
+          urgency,
           gateNumber,
           parkingSlot,
           locationDescription,
           message,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not submit alert');
-      setSubmitted(data);
+      if (isJsonResponse(res)) {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not submit alert');
+        setSubmitted(data);
+        return;
+      }
+
+      // Static host fallback: submit alert & create anonymous conversation batch in Cloud Firestore
+      const tokenHash = await sha256HexBrowser(publicToken);
+      const pubSnap = await getDoc(doc(db, 'publicTagIndex', tokenHash));
+      if (!pubSnap.exists() || pubSnap.data().status !== 'active') {
+        throw new Error('This QR tag is inactive or revoked and cannot receive alerts.');
+      }
+      const publicTag = pubSnap.data() as Record<string, unknown>;
+      const tagId = String(publicTag.tagId);
+      const routingSnap = await getDoc(doc(db, 'tagRouting', tagId));
+      if (!routingSnap.exists() || routingSnap.data().status !== 'active') {
+        throw new Error('Vehicle routing is inactive for this tag.');
+      }
+      const routing = routingSnap.data() as Record<string, unknown>;
+
+      const alertId = generateIdBrowser('alt');
+      const conversationId = generateIdBrowser('conv');
+      const messageId = generateIdBrowser('msg');
+      const visitorSecureToken = generateSecureTokenBrowser(24);
+      const visitorTokenHash = await sha256HexBrowser(visitorSecureToken);
+      const vehicleLabel =
+        [publicTag.colour, publicTag.brand, publicTag.model].filter(Boolean).join(' ').trim() ||
+        'Registered Vehicle';
+      const initialText =
+        message.trim() ||
+        `Visitor reported: ${selectedIssue}${gateNumber.trim() ? ` (Gate: ${gateNumber.trim()})` : ''}${parkingSlot.trim() ? ` (Slot: ${parkingSlot.trim()})` : ''}.`;
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'alerts', alertId), {
+        alertId,
+        tagId,
+        vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
+        ownerId: String(routing.ownerId),
+        ...(routing.organizationId ? { organizationId: String(routing.organizationId) } : {}),
+        vehicleLabel,
+        issueCategory: selectedIssue,
+        message: initialText.slice(0, 500),
+        ...(gateNumber.trim() ? { gateNumber: gateNumber.trim().slice(0, 40) } : {}),
+        ...(parkingSlot.trim() ? { parkingSlot: parkingSlot.trim().slice(0, 40) } : {}),
+        ...(locationDescription.trim()
+          ? { locationDescription: locationDescription.trim().slice(0, 200) }
+          : {}),
+        urgency,
+        visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
+        conversationId,
+        status: 'new',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'conversations', conversationId), {
+        conversationId,
+        alertId,
+        tagId,
+        vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
+        ownerId: String(routing.ownerId),
+        visitorTokenHash,
+        vehicleLabel,
+        issueCategory: selectedIssue,
+        status: 'waiting_for_owner',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'conversations', conversationId, 'messages', messageId), {
+        messageId,
+        conversationId,
+        senderType: 'visitor',
+        message: initialText.slice(0, 1000),
+        deliveryStatus: 'sent',
+        createdAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'publicConversations', visitorTokenHash), {
+        visitorTokenHash,
+        conversationId,
+        alertId,
+        vehicleLabel,
+        issueCategory: selectedIssue,
+        status: 'waiting_for_owner',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'publicConversations', visitorTokenHash, 'messages', messageId), {
+        messageId,
+        conversationId,
+        senderType: 'visitor',
+        message: initialText.slice(0, 1000),
+        deliveryStatus: 'sent',
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+
+      setSubmitted({
+        referenceId: `CP-${alertId.slice(-6).toUpperCase()}`,
+        issueCategory: selectedIssue,
+        submittedAt: new Date().toISOString(),
+        conversationToken: visitorSecureToken,
+        conversationUrl: `/conversation/${visitorSecureToken}`,
+        notificationStatus: {
+          inApp: { status: 'delivered', detail: 'Alert saved to owner dashboard' },
+          email: {
+            status: 'unavailable',
+            detail: 'External email notifications require the backend server.',
+            mode: 'static',
+          },
+          whatsapp: {
+            status: 'unavailable',
+            detail: 'WhatsApp API not configured.',
+            mode: 'unconfigured',
+          },
+          sms: {
+            status: 'unavailable',
+            detail: 'SMS API not configured.',
+            mode: 'unconfigured',
+          },
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Submission error');
     } finally {

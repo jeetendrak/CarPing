@@ -146,7 +146,7 @@ export async function listCollectionByPath(
 
   const headers: Record<string, string> = {};
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const url = `${getBaseUrl()}/${collectionPath}?pageSize=100&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const url = `${getBaseUrl()}/${collectionPath}?pageSize=300&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
   const res = await fetch(url, { headers });
   if (!res.ok) {
     const txt = await res.text();
@@ -154,6 +154,27 @@ export async function listCollectionByPath(
   }
   const json = (await res.json()) as { documents?: FirestoreRestDocument[] };
   return (json.documents || []).map((d) => decodeRestDoc(d));
+}
+
+export async function deleteDocByPath(
+  docPath: string,
+  idToken?: string
+): Promise<void> {
+  const adminDb = getAdminDb();
+  if (adminDb) {
+    await adminDb.doc(docPath).delete();
+    return;
+  }
+
+  const headers: Record<string, string> = {};
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const url = `${getBaseUrl()}/${docPath}?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const res = await fetch(url, { method: 'DELETE', headers });
+  if (res.status === 404) return;
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Firestore DELETE ${docPath} failed (${res.status}): ${txt}`);
+  }
 }
 
 export async function commitWrites(

@@ -7,7 +7,7 @@
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "minLength": 3, "maxLength": 200 },
-        "role": { "type": "string", "enum": ["super_admin"] },
+        "role": { "type": "string", "enum": ["admin", "super_admin", "superadmin"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "email", "role", "createdAt"]
@@ -20,7 +20,7 @@
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "preferredLanguage": { "type": "string", "enum": ["en", "hi", "mr"] },
-        "role": { "type": "string", "enum": ["owner", "family_member", "security_guard", "org_admin", "super_admin"] },
+        "role": { "type": "string", "enum": ["user", "owner", "family_member", "security_guard", "org_admin", "admin", "super_admin", "superadmin"] },
         "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

@@ -14,6 +14,7 @@ import { Car, Plus, QrCode, PhoneOff, PhoneCall } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
+import { createDigitalTagDirect, isJsonResponse } from '../../services/tagFallback.ts';
 import type { Vehicle, VehicleType } from '../../types/index.ts';
 
 export function VehiclesPage() {
@@ -89,8 +90,9 @@ export function VehiclesPage() {
     }
   };
 
-  const handleGenerateDigitalQr = async (vehicleId: string) => {
-    setBusyId(vehicleId);
+  const handleGenerateDigitalQr = async (vehicle: Vehicle) => {
+    if (!firebaseUser) return;
+    setBusyId(vehicle.vehicleId);
     setError('');
     try {
       const idToken = await getIdToken();
@@ -101,10 +103,17 @@ export function VehiclesPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ vehicleId }),
+        body: JSON.stringify({ vehicleId: vehicle.vehicleId }),
       });
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Could not generate QR');
+      if (isJsonResponse(res)) {
+        const data = (await res.json()) as { error?: string };
+        if (!res.ok) throw new Error(data.error || 'Could not generate QR');
+        navigate('/dashboard/tags');
+        return;
+      }
+
+      // Static host fallback
+      await createDigitalTagDirect(firebaseUser.uid, vehicle);
       navigate('/dashboard/tags');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'QR generation failed');
@@ -311,7 +320,7 @@ export function VehiclesPage() {
                     <button
                       type="button"
                       disabled={busyId === v.vehicleId}
-                      onClick={() => handleGenerateDigitalQr(v.vehicleId)}
+                      onClick={() => handleGenerateDigitalQr(v)}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC900] px-3 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800]"
                     >
                       <QrCode className="h-3.5 w-3.5" />

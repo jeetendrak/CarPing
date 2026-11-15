@@ -10,7 +10,7 @@ import {
   updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import {
   auth,
   db,
@@ -18,6 +18,10 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../services/firebase.ts';
+import {
+  BOOTSTRAPPED_SUPERADMIN_EMAIL,
+  isJsonResponse,
+} from '../services/tagFallback.ts';
 import type { CarPingUser, LanguageCode, PrivateProfile } from '../types/index.ts';
 
 interface AuthContextValue {
@@ -25,6 +29,7 @@ interface AuthContextValue {
   profile: CarPingUser | null;
   privateProfile: PrivateProfile | null;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
   loading: boolean;
   getIdToken: () => Promise<string | null>;
   signInWithGoogle: () => Promise<void>;
@@ -49,24 +54,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<CarPingUser | null>(null);
   const [privateProfile, setPrivateProfile] = useState<PrivateProfile | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadUserRecords = async (fbUser: FirebaseUser) => {
     try {
       const idToken = await fbUser.getIdToken();
-      const syncRes = await fetch('/api/auth/sync-session', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-      });
-      if (syncRes.ok) {
-        const syncData = (await syncRes.json()) as { isAdmin?: boolean };
-        setIsAdmin(Boolean(syncData.isAdmin));
-      } else {
-        setIsAdmin(false);
+      const isBootstrapped =
+        fbUser.emailVerified &&
+        (fbUser.email || '').toLowerCase() === BOOTSTRAPPED_SUPERADMIN_EMAIL;
+
+      let resolvedAdmin = false;
+      let resolvedSuperAdmin = false;
+      let syncedViaApi = false;
+
+      try {
+        const syncRes = await fetch('/api/auth/sync-session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+        });
+        if (syncRes.ok && isJsonResponse(syncRes)) {
+          const syncData = (await syncRes.json()) as {
+            isAdmin?: boolean;
+            isSuperAdmin?: boolean;
+          };
+          resolvedAdmin = Boolean(syncData.isAdmin);
+          resolvedSuperAdmin = Boolean(syncData.isSuperAdmin);
+          syncedViaApi = true;
+        }
+      } catch {
+        // Ignore network error; fall back to Firestore check
       }
+
+      if (!syncedViaApi) {
+        try {
+          const admRef = doc(db, 'admins', fbUser.uid);
+          const admSnap = await getDoc(admRef);
+          if (isBootstrapped) {
+            if (!admSnap.exists()) {
+              await setDoc(admRef, {
+                userId: fbUser.uid,
+                email: fbUser.email || BOOTSTRAPPED_SUPERADMIN_EMAIL,
+                role: 'super_admin',
+                createdAt: serverTimestamp(),
+              });
+            } else if (admSnap.data().role !== 'super_admin') {
+              await updateDoc(admRef, {
+                email: fbUser.email || BOOTSTRAPPED_SUPERADMIN_EMAIL,
+                role: 'super_admin',
+              });
+            }
+            resolvedAdmin = true;
+            resolvedSuperAdmin = true;
+          } else if (admSnap.exists()) {
+            const r = String(admSnap.data().role || '');
+            resolvedAdmin = true;
+            resolvedSuperAdmin = r === 'super_admin' || r === 'superadmin';
+          }
+        } catch {
+          resolvedAdmin = isBootstrapped;
+          resolvedSuperAdmin = isBootstrapped;
+        }
+      }
+
+      setIsAdmin(resolvedAdmin);
+      setIsSuperAdmin(resolvedSuperAdmin);
 
       const userRef = doc(db, 'users', fbUser.uid);
       let userSnap;
@@ -81,7 +136,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           userId: fbUser.uid,
           fullName: fbUser.displayName || fbUser.email?.split('@')[0] || 'CarPing Owner',
           preferredLanguage: 'en',
-          role: 'owner',
+          role: resolvedSuperAdmin ? 'superadmin' : resolvedAdmin ? 'admin' : 'user',
           accountStatus: 'active',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -93,7 +148,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         setProfile(newUser);
       } else {
-        setProfile(userSnap.data() as CarPingUser);
+        const existingData = userSnap.data() as CarPingUser;
+        if (resolvedSuperAdmin && existingData.role !== 'superadmin') {
+          try {
+            await updateDoc(userRef, {
+              role: 'superadmin',
+              updatedAt: serverTimestamp(),
+            });
+            existingData.role = 'superadmin';
+          } catch {
+            // Non-fatal if update blocked
+          }
+        }
+        setProfile(existingData);
       }
 
       const privRef = doc(db, 'privateProfiles', fbUser.uid);
@@ -147,6 +214,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         setPrivateProfile(null);
         setIsAdmin(false);
+        setIsSuperAdmin(false);
       }
       setLoading(false);
     });
@@ -236,6 +304,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         privateProfile,
         isAdmin,
+        isSuperAdmin,
         loading,
         getIdToken,
         signInWithGoogle,

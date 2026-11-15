@@ -8,6 +8,49 @@ import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db } from '../../services/firebase.ts';
 import type { LanguageCode, VehicleType } from '../../types/index.ts';
 
+function formatFirebaseAuthError(err: unknown, fallback: string): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : '';
+
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    msg.includes('auth/invalid-credential')
+  ) {
+    return 'Incorrect email or password, or this account uses Google Sign-In (or has not been registered yet). Click "Continue with Google" above, create an account below, or use "Forgot password?".';
+  }
+  if (code === 'auth/operation-not-allowed' || msg.includes('auth/operation-not-allowed')) {
+    return 'Email/Password sign-in is not enabled in Firebase Authentication yet. Please use "Continue with Google" above, or enable Email/Password in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code === 'auth/email-already-in-use' || msg.includes('auth/email-already-in-use')) {
+    return 'An account with this email already exists. Please sign in or use Google Sign-In.';
+  }
+  if (code === 'auth/weak-password' || msg.includes('auth/weak-password')) {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    return `Domain "${window.location.hostname}" is not listed in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+    return 'Sign-in popup was blocked by your browser. Please allow popups for this site and try again.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('auth/popup-closed-by-user')
+  ) {
+    return 'Google Sign-In popup was closed before finishing. Please try again.';
+  }
+  if (code === 'auth/too-many-requests' || msg.includes('auth/too-many-requests')) {
+    return 'Too many failed attempts. Please wait a few minutes or reset your password.';
+  }
+  return msg || fallback;
+}
+
 export function LoginPage() {
   const { signInWithGoogle, signInEmail, resetPassword } = useAuth();
   const navigate = useNavigate();
@@ -27,7 +70,7 @@ export function LoginPage() {
       await signInWithGoogle();
       navigate(redirectTo);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed');
+      setError(formatFirebaseAuthError(err, 'Google Sign-In failed'));
     } finally {
       setBusy(false);
     }
@@ -41,7 +84,7 @@ export function LoginPage() {
       await signInEmail(email, password);
       navigate(redirectTo);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid email or password');
+      setError(formatFirebaseAuthError(err, 'Invalid email or password'));
     } finally {
       setBusy(false);
     }
@@ -57,7 +100,7 @@ export function LoginPage() {
       await resetPassword(email);
       setInfo('Password reset link sent to your email.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send reset email');
+      setError(formatFirebaseAuthError(err, 'Could not send reset email'));
     }
   };
 
@@ -209,7 +252,7 @@ export function RegisterPage() {
       await registerEmail({ fullName, email, phone, password, preferredLanguage });
       setStep(2);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
+      setError(formatFirebaseAuthError(err, 'Registration failed'));
     } finally {
       setBusy(false);
     }
@@ -222,7 +265,7 @@ export function RegisterPage() {
       await signInWithGoogle();
       setStep(2);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed');
+      setError(formatFirebaseAuthError(err, 'Google Sign-In failed'));
     } finally {
       setBusy(false);
     }

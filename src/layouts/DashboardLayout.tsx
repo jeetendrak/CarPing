@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useLanguage } from '../contexts/LanguageContext.tsx';
+import { NotificationBellControl } from '../components/NotificationCenter.tsx';
 
 export function DashboardLayout({
   children,
@@ -36,6 +37,7 @@ export function DashboardLayout({
     firebaseUser,
     profile,
     isAdmin,
+    isSuperAdmin,
     resendVerification,
     refreshUserSession,
     logout,
@@ -123,7 +125,9 @@ export function DashboardLayout({
                 }`}
               >
                 <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span className="truncate">{t.dashboard.admin}</span>
+                <span className="truncate">
+                  {isSuperAdmin ? 'Super Admin' : t.dashboard.admin}
+                </span>
               </Link>
             )}
           </div>
@@ -198,7 +202,7 @@ export function DashboardLayout({
                   className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-300"
                 >
                   <ShieldCheck className="h-4 w-4" />
-                  <span>{t.dashboard.admin}</span>
+                  <span>{isSuperAdmin ? 'Super Admin' : t.dashboard.admin}</span>
                 </Link>
               )}
             </nav>
@@ -238,7 +242,8 @@ export function DashboardLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <NotificationBellControl />
             <Link
               to="/order"
               className="rounded-lg bg-[#FFC900] px-3.5 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] whitespace-nowrap"

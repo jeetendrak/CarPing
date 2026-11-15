@@ -29,13 +29,21 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedEmail() && request.auth.token.email == 'JeetendraKulkarni1@gmail.com';
+      return isVerifiedEmail() && request.auth.token.email.lower() == 'jeetendrakulkarni1@gmail.com';
     }
 
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         isBootstrappedAdmin()
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['super_admin', 'superadmin']
       );
     }
 
@@ -66,7 +74,7 @@ service cloud.firestore {
         d.keys().hasOnly(['userId', 'email', 'role', 'createdAt']) &&
         isValidId(d.userId) &&
         d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
-        d.role == 'super_admin' &&
+        d.role in ['admin', 'super_admin', 'superadmin'] &&
         d.createdAt is timestamp;
     }
 
@@ -76,7 +84,7 @@ service cloud.firestore {
         isValidId(d.userId) &&
         d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 120 &&
         d.preferredLanguage in ['en', 'hi', 'mr'] &&
-        d.role in ['owner', 'family_member', 'security_guard', 'org_admin', 'super_admin'] &&
+        d.role in ['user', 'owner', 'family_member', 'security_guard', 'org_admin', 'admin', 'super_admin', 'superadmin'] &&
         d.accountStatus in ['active', 'suspended'] &&
         d.createdAt is timestamp &&
         d.updatedAt is timestamp;
@@ -385,20 +393,25 @@ service cloud.firestore {
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isValidAdmin(incoming()) && (isAdmin() || (isBootstrappedAdmin() && isOwner(userId))) && incoming().userId == userId;
-      allow update, delete: if isAdmin();
+      allow create: if isValidId(userId) && isValidAdmin(incoming()) && (isSuperAdmin() || (isBootstrappedAdmin() && isOwner(userId))) && incoming().userId == userId;
+      allow update: if isValidId(userId) && isValidAdmin(incoming()) && isSuperAdmin() && incoming().userId == userId;
+      allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isSignedIn() && isOwner(userId) &&
+      allow create: if isValidId(userId) && isSignedIn() &&
         isValidUser(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().accountStatus == 'active' &&
-        (incoming().role == 'owner' || isAdmin()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().userId == request.auth.uid &&
+            incoming().accountStatus == 'active' &&
+            (incoming().role in ['owner', 'user'] || isBootstrappedAdmin())
+          )
+        );
       allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming()) && (
         isAdmin() || (
           isOwner(userId) &&
@@ -410,16 +423,20 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredLanguage', 'updatedAt'])
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     match /privateProfiles/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isSignedIn() && isOwner(userId) &&
+      allow create: if isValidId(userId) && isSignedIn() &&
         isValidPrivateProfile(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().userId == request.auth.uid
+          )
+        );
       allow update: if isValidId(userId) && isSignedIn() && isValidPrivateProfile(incoming()) && (
         isAdmin() || (
           isOwner(userId) &&
@@ -428,7 +445,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'alternatePhone', 'whatsappNumber', 'preferences', 'privacySettings', 'updatedAt'])
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     match /households/{householdId} {

@@ -1,9 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { Check, ChevronDown, Send } from 'lucide-react';
 import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import type { CatalogProduct } from '../../types/index.ts';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
+import { db } from '../../services/firebase.ts';
+import {
+  DEFAULT_CATALOG_PRODUCTS,
+  generateIdBrowser,
+  isJsonResponse,
+} from '../../services/tagFallback.ts';
 
 export function HowItWorksPage() {
   const { t } = useLanguage();
@@ -154,17 +161,20 @@ export function UseCasesPage() {
 }
 
 export function PricingPage() {
-  const [products, setProducts] = useState<CatalogProduct[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [products, setProducts] = useState<CatalogProduct[]>(DEFAULT_CATALOG_PRODUCTS);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     fetch('/api/catalog')
-      .then((r) => r.json())
-      .then((data: { products?: CatalogProduct[] }) => {
-        setProducts(data.products || []);
-        setLoading(false);
+      .then(async (r) => {
+        if (!r.ok || !isJsonResponse(r)) return;
+        const data = (await r.json()) as { products?: CatalogProduct[] };
+        if (Array.isArray(data.products) && data.products.length > 0) {
+          setProducts(data.products);
+        }
       })
-      .catch(() => setLoading(false));
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, []);
 
   return (
@@ -323,12 +333,30 @@ export function ContactPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, subject, message }),
       });
-      const data = (await res.json()) as { ticketId?: string; error?: string };
-      if (!res.ok) throw new Error(data.error || 'Failed to send inquiry');
-      setStatus({
-        ok: true,
-        msg: `Support ticket ${data.ticketId} recorded. Our team will reach out via email.`,
-      });
+      if (isJsonResponse(res)) {
+        const data = (await res.json()) as { ticketId?: string; error?: string };
+        if (!res.ok) throw new Error(data.error || 'Failed to send inquiry');
+        setStatus({
+          ok: true,
+          msg: `Support ticket ${data.ticketId} recorded. Our team will reach out via email.`,
+        });
+      } else {
+        const ticketId = generateIdBrowser('tkt');
+        await setDoc(doc(db, 'supportTickets', ticketId), {
+          ticketId,
+          name: name.trim(),
+          email: email.trim(),
+          subject: subject.trim(),
+          message: message.trim(),
+          status: 'open',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setStatus({
+          ok: true,
+          msg: `Support ticket ${ticketId} recorded. Our team will reach out via email.`,
+        });
+      }
       setName('');
       setEmail('');
       setSubject('');

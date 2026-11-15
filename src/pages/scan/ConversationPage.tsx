@@ -1,12 +1,29 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Send, ShieldCheck, RefreshCw, Copy } from 'lucide-react';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
+import { Send, ShieldCheck, RefreshCw, Copy, Volume2, VolumeX } from 'lucide-react';
+import { db } from '../../services/firebase.ts';
+import { useNotifications } from '../../contexts/NotificationContext.tsx';
+import {
+  generateIdBrowser,
+  isJsonResponse,
+  sha256HexBrowser,
+  toEpochMillis,
+} from '../../services/tagFallback.ts';
 
 interface ChatMessage {
   messageId: string;
   senderType: 'visitor' | 'owner' | 'system';
   message: string;
-  createdAt?: string;
+  createdAt?: unknown;
 }
 
 interface ConversationInfo {
@@ -18,6 +35,7 @@ interface ConversationInfo {
 
 export function ConversationPage() {
   const { secureToken } = useParams<{ secureToken: string }>();
+  const { soundEnabled, setSoundEnabled, testSound, pushNotification } = useNotifications();
   const [conversation, setConversation] = useState<ConversationInfo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -26,33 +44,135 @@ export function ConversationPage() {
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const knownMsgIdsRef = useRef<Set<string>>(new Set());
+  const initializedMsgsRef = useRef(false);
+  const conversationRef = useRef<ConversationInfo | null>(null);
+
+  useEffect(() => {
+    conversationRef.current = conversation;
+  }, [conversation]);
+
+  const handleIncomingMessages = useCallback(
+    (incoming: ChatMessage[]) => {
+      const sorted = [...incoming].sort(
+        (a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt)
+      );
+      if (!initializedMsgsRef.current) {
+        initializedMsgsRef.current = true;
+        sorted.forEach((m) => knownMsgIdsRef.current.add(m.messageId));
+        setMessages(sorted);
+        return;
+      }
+
+      for (const m of sorted) {
+        if (knownMsgIdsRef.current.has(m.messageId)) continue;
+        knownMsgIdsRef.current.add(m.messageId);
+        if (m.senderType !== 'visitor') {
+          const conv = conversationRef.current;
+          pushNotification({
+            id: `visitor_msg_${m.messageId}`,
+            kind: 'message',
+            title: 'Reply from Vehicle Owner',
+            subtitle: [conv?.vehicleLabel, conv?.issueCategory].filter(Boolean).join(' · '),
+            body: m.message,
+            targetPath: '#stay',
+            conversationId: conv?.conversationId,
+            playSound: true,
+          });
+        }
+      }
+      setMessages(sorted);
+    },
+    [pushNotification]
+  );
+
   const loadConversation = useCallback(async () => {
     if (!secureToken) return;
     try {
       const res = await fetch(`/api/conversation/${encodeURIComponent(secureToken)}`);
-      const data = (await res.json()) as {
-        conversation?: ConversationInfo;
-        messages?: ChatMessage[];
-        error?: string;
-      };
-      if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
-      setConversation(data.conversation || null);
-      setMessages(data.messages || []);
+      if (isJsonResponse(res)) {
+        const data = (await res.json()) as {
+          conversation?: ConversationInfo;
+          messages?: ChatMessage[];
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
+        setConversation(data.conversation || null);
+        handleIncomingMessages(data.messages || []);
+        setError('');
+        return;
+      }
+
+      // Static host fallback via Cloud Firestore
+      const visitorTokenHash = await sha256HexBrowser(secureToken);
+      const convSnap = await getDoc(doc(db, 'publicConversations', visitorTokenHash));
+      if (!convSnap.exists()) {
+        throw new Error('Conversation not found or expired.');
+      }
+      const msgSnap = await getDocs(
+        collection(db, 'publicConversations', visitorTokenHash, 'messages')
+      );
+      const list = msgSnap.docs.map((d) => d.data() as ChatMessage);
+      setConversation(convSnap.data() as ConversationInfo);
+      handleIncomingMessages(list);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Load failed');
     } finally {
       setLoading(false);
     }
-  }, [secureToken]);
+  }, [secureToken, handleIncomingMessages]);
 
   useEffect(() => {
+    knownMsgIdsRef.current.clear();
+    initializedMsgsRef.current = false;
     void loadConversation();
-    const timer = setInterval(() => {
-      void loadConversation();
-    }, 6000);
-    return () => clearInterval(timer);
   }, [loadConversation]);
+
+  // Real-time Firestore listener on public conversation & messages for instant owner reply popup + sound
+  useEffect(() => {
+    if (!secureToken) return;
+    let active = true;
+    let unsubConv: (() => void) | undefined;
+    let unsubMsgs: (() => void) | undefined;
+
+    void sha256HexBrowser(secureToken).then((visitorTokenHash) => {
+      if (!active) return;
+      unsubConv = onSnapshot(
+        doc(db, 'publicConversations', visitorTokenHash),
+        (snap) => {
+          if (snap.exists()) {
+            setConversation(snap.data() as ConversationInfo);
+            setLoading(false);
+          }
+        },
+        () => {
+          // Non-fatal fallback handled by loadConversation polling
+        }
+      );
+      unsubMsgs = onSnapshot(
+        collection(db, 'publicConversations', visitorTokenHash, 'messages'),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as ChatMessage);
+          handleIncomingMessages(list);
+        },
+        () => {
+          // Non-fatal fallback handled by loadConversation polling
+        }
+      );
+    });
+
+    const fallbackTimer = setInterval(() => {
+      void loadConversation();
+    }, 10000);
+
+    return () => {
+      active = false;
+      if (unsubConv) unsubConv();
+      if (unsubMsgs) unsubMsgs();
+      clearInterval(fallbackTimer);
+    };
+  }, [secureToken, handleIncomingMessages, loadConversation]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,16 +180,46 @@ export function ConversationPage() {
     setSending(true);
     setError('');
     try {
+      const text = draft.trim().slice(0, 1000);
       const res = await fetch(
         `/api/conversation/${encodeURIComponent(secureToken)}/messages`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: draft.trim() }),
+          body: JSON.stringify({ message: text }),
         }
       );
-      const data = (await res.json()) as { error?: string };
-      if (!res.ok) throw new Error(data.error || 'Failed to send');
+      if (isJsonResponse(res)) {
+        const data = (await res.json()) as { error?: string };
+        if (!res.ok) throw new Error(data.error || 'Failed to send');
+        setDraft('');
+        await loadConversation();
+        return;
+      }
+
+      const visitorTokenHash = await sha256HexBrowser(secureToken);
+      const convSnap = await getDoc(doc(db, 'publicConversations', visitorTokenHash));
+      if (!convSnap.exists()) throw new Error('Conversation not found.');
+      const conv = convSnap.data() as ConversationInfo;
+      if (['resolved', 'closed', 'expired', 'suspended'].includes(String(conv.status))) {
+        throw new Error(`This conversation is ${conv.status} and cannot accept new messages.`);
+      }
+      const messageId = generateIdBrowser('msg');
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'publicConversations', visitorTokenHash, 'messages', messageId), {
+        messageId,
+        conversationId: conv.conversationId,
+        senderType: 'visitor',
+        message: text,
+        deliveryStatus: 'sent',
+        createdAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'publicConversations', visitorTokenHash), {
+        status: 'waiting_for_owner',
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
       setDraft('');
       await loadConversation();
     } catch (err) {
@@ -97,6 +247,27 @@ export function ConversationPage() {
             Car<span className="text-[#FFC900]">Ping</span>
           </Link>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                if (next) void testSound('message');
+              }}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                soundEnabled
+                  ? 'border-slate-700 bg-[#07182B] text-[#FFC900]'
+                  : 'border-red-500/50 bg-red-950/60 text-red-200'
+              }`}
+              title={soundEnabled ? 'Mute reply sound' : 'Enable reply sound'}
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              <span>{soundEnabled ? 'Sound On' : 'Muted'}</span>
+            </button>
             <button
               type="button"
               onClick={handleCopy}

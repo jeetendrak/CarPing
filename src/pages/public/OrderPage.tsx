@@ -5,6 +5,11 @@ import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import type { CatalogProduct } from '../../types/index.ts';
 import { QrSticker } from '../../components/QrSticker.tsx';
+import {
+  DEFAULT_CATALOG_PRODUCTS,
+  FULLSTACK_APP_ORIGIN,
+  isJsonResponse,
+} from '../../services/tagFallback.ts';
 
 interface RazorpayPaymentSuccess {
   razorpay_payment_id: string;
@@ -49,7 +54,7 @@ export function OrderPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { firebaseUser, getIdToken } = useAuth();
-  const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [products, setProducts] = useState<CatalogProduct[]>(DEFAULT_CATALOG_PRODUCTS);
   const [selectedId, setSelectedId] = useState(
     searchParams.get('product') || 'prod_physical_car'
   );
@@ -78,9 +83,10 @@ export function OrderPage() {
 
   useEffect(() => {
     fetch('/api/catalog')
-      .then((r) => r.json())
-      .then((d: { products?: CatalogProduct[] }) => {
-        if (d.products && d.products.length > 0) {
+      .then(async (r) => {
+        if (!r.ok || !isJsonResponse(r)) return;
+        const d = (await r.json()) as { products?: CatalogProduct[] };
+        if (Array.isArray(d.products) && d.products.length > 0) {
           setProducts(d.products);
         }
       })
@@ -116,6 +122,12 @@ export function OrderPage() {
           shippingDetails: shipping,
         }),
       });
+      if (!isJsonResponse(createRes)) {
+        throw new Error(
+          `Razorpay payment checkout requires the full-stack server API. Please complete your order on ${FULLSTACK_APP_ORIGIN}/order`
+        );
+      }
+
       const createData = (await createRes.json()) as {
         orderId?: string;
         invoiceNumber?: string;
@@ -201,6 +213,11 @@ export function OrderPage() {
         },
         body: JSON.stringify(verifyPayload),
       });
+      if (!isJsonResponse(verifyRes)) {
+        throw new Error(
+          `Payment verification endpoint unavailable on static hosting. Complete checkout via ${FULLSTACK_APP_ORIGIN}/order`
+        );
+      }
       const verifyData = (await verifyRes.json()) as {
         success?: boolean;
         provisionedTags?: Array<{

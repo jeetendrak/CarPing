@@ -3,6 +3,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   firebaseConfig,
+  getAdminAuth,
   getAdminDb,
   verifyFirebaseIdToken,
   type VerifiedUser,
@@ -14,6 +15,7 @@ import {
 import {
   SERVER_TIMESTAMP_SENTINEL,
   commitWrites,
+  deleteDocByPath,
   getDocByPath,
   listCollectionByPath,
   type CommitWrite,
@@ -83,7 +85,24 @@ async function isUserAdmin(user: VerifiedUser, idToken?: string): Promise<boolea
   }
   try {
     const adminDoc = await getDocByPath(`admins/${user.uid}`, idToken);
-    return Boolean(adminDoc && adminDoc.role === 'super_admin');
+    return Boolean(adminDoc);
+  } catch {
+    return false;
+  }
+}
+
+async function isUserSuperAdmin(user: VerifiedUser, idToken?: string): Promise<boolean> {
+  if (
+    user.emailVerified &&
+    user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return true;
+  }
+  try {
+    const adminDoc = await getDocByPath(`admins/${user.uid}`, idToken);
+    return Boolean(
+      adminDoc && (adminDoc.role === 'super_admin' || adminDoc.role === 'superadmin')
+    );
   } catch {
     return false;
   }
@@ -95,6 +114,19 @@ async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunctio
     return;
   }
   const ok = await isUserAdmin(req.user, req.idToken);
+  if (!ok) {
+    res.status(403).json({ error: 'Admin privileges required' });
+    return;
+  }
+  next();
+}
+
+async function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.user) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  const ok = await isUserSuperAdmin(req.user, req.idToken);
   if (!ok) {
     res.status(403).json({ error: 'Super Admin privileges required' });
     return;
@@ -117,6 +149,7 @@ export function createApiRouter() {
         databaseId: firebaseConfig.firestoreDatabaseId,
         region: 'asia-south1',
         adminSdkConfigured: Boolean(getAdminDb()),
+        adminAuthConfigured: Boolean(getAdminAuth()),
       },
       providers: getProviderStatuses(),
       timestamp: new Date().toISOString(),
@@ -127,11 +160,17 @@ export function createApiRouter() {
   router.get('/catalog', async (_req: Request, res: Response) => {
     try {
       const settings = await getDocByPath('applicationSettings/public_catalog');
+      const storedProducts = Array.isArray(settings?.products) && settings.products.length > 0
+        ? settings.products
+        : DEFAULT_PRODUCTS;
+      const storedCategories =
+        Array.isArray(settings?.issueCategories) && settings.issueCategories.length > 0
+          ? settings.issueCategories
+          : DEFAULT_ISSUE_CATEGORIES;
       res.json({
         currency: 'INR',
-        products: (settings?.products as unknown[]) || DEFAULT_PRODUCTS,
-        issueCategories:
-          (settings?.issueCategories as unknown[]) || DEFAULT_ISSUE_CATEGORIES,
+        products: storedProducts,
+        issueCategories: storedCategories,
         providers: getProviderStatuses(),
       });
     } catch {
@@ -148,37 +187,58 @@ export function createApiRouter() {
   router.post('/auth/sync-session', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const idToken = req.idToken!;
-    const isAdmin = await isUserAdmin(user, idToken);
 
     try {
-      // If bootstrapped admin email signs in, ensure admins/{uid} exists
-      if (
+      const isBootstrapped =
         user.emailVerified &&
-        user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
-      ) {
-        const existingAdmin = await getDocByPath(`admins/${user.uid}`, idToken);
-        if (!existingAdmin) {
-          await commitWrites(
-            [
-              {
-                docPath: `admins/${user.uid}`,
-                data: {
-                  userId: user.uid,
-                  email: user.email,
-                  role: 'super_admin',
-                  createdAt: SERVER_TIMESTAMP_SENTINEL,
-                },
-              },
-            ],
-            idToken
-          );
+        user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+      if (isBootstrapped) {
+        const [existingAdmin, existingUser] = await Promise.all([
+          getDocByPath(`admins/${user.uid}`, idToken),
+          getDocByPath(`users/${user.uid}`, idToken),
+        ]);
+        const writes: CommitWrite[] = [];
+        if (!existingAdmin || existingAdmin.role !== 'super_admin') {
+          writes.push({
+            docPath: `admins/${user.uid}`,
+            data: {
+              userId: user.uid,
+              email: user.email,
+              role: 'super_admin',
+              ...(!existingAdmin ? { createdAt: SERVER_TIMESTAMP_SENTINEL } : {}),
+            },
+            ...(existingAdmin ? { mergeFields: ['email', 'role'] } : {}),
+          });
+        }
+        if (existingUser && existingUser.role !== 'superadmin') {
+          writes.push({
+            docPath: `users/${user.uid}`,
+            data: {
+              role: 'superadmin',
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: ['role', 'updatedAt'],
+          });
+        }
+        if (writes.length > 0) {
+          await commitWrites(writes, idToken);
         }
       }
+
+      const [isAdmin, isSuperAdmin, userDoc] = await Promise.all([
+        isUserAdmin(user, idToken),
+        isUserSuperAdmin(user, idToken),
+        getDocByPath(`users/${user.uid}`, idToken),
+      ]);
+
       res.json({
         uid: user.uid,
         email: user.email,
         emailVerified: user.emailVerified,
         isAdmin,
+        isSuperAdmin,
+        role: isSuperAdmin ? 'superadmin' : String(userDoc?.role || 'user'),
       });
     } catch (err) {
       res.status(500).json({
@@ -524,12 +584,13 @@ export function createApiRouter() {
       }
 
       const messageId = generateId('msg');
-      await commitWrites([
+      const convId = String(conv.conversationId || '');
+      const writes: CommitWrite[] = [
         {
           docPath: `publicConversations/${visitorTokenHash}/messages/${messageId}`,
           data: {
             messageId,
-            conversationId: String(conv.conversationId),
+            conversationId: convId,
             senderType: 'visitor',
             message: text,
             deliveryStatus: 'sent',
@@ -545,7 +606,35 @@ export function createApiRouter() {
           },
           mergeFields: ['status', 'updatedAt'],
         },
-      ]);
+      ];
+      if (convId) {
+        const ownerConv = await getDocByPath(`conversations/${convId}`);
+        if (ownerConv) {
+          writes.push(
+            {
+              docPath: `conversations/${convId}/messages/${messageId}`,
+              data: {
+                messageId,
+                conversationId: convId,
+                senderType: 'visitor',
+                message: text,
+                deliveryStatus: 'sent',
+                createdAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+            },
+            {
+              docPath: `conversations/${convId}`,
+              data: {
+                ...ownerConv,
+                status: 'waiting_for_owner',
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+              mergeFields: ['status', 'updatedAt'],
+            }
+          );
+        }
+      }
+      await commitWrites(writes);
 
       res.status(201).json({
         success: true,
@@ -1016,7 +1105,7 @@ export function createApiRouter() {
   router.post(
     '/admin/tags/bulk-generate',
     requireAuth,
-    requireAdmin,
+    requireSuperAdmin,
     async (req: AuthedRequest, res: Response) => {
       const user = req.user!;
       const idToken = req.idToken!;
@@ -1138,6 +1227,495 @@ export function createApiRouter() {
       } catch (err) {
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Bulk generation failed',
+        });
+      }
+    }
+  );
+
+  // Super Admin User Management: List all users
+  router.get(
+    '/admin/users',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const idToken = req.idToken!;
+      try {
+        const [usersList, profilesList, adminsList] = await Promise.all([
+          listCollectionByPath('users', idToken),
+          listCollectionByPath('privateProfiles', idToken),
+          listCollectionByPath('admins', idToken),
+        ]);
+
+        const profileMap = new Map<string, Record<string, unknown>>();
+        for (const p of profilesList) {
+          if (typeof p.userId === 'string') profileMap.set(p.userId, p);
+        }
+        const adminMap = new Map<string, Record<string, unknown>>();
+        for (const a of adminsList) {
+          if (typeof a.userId === 'string') adminMap.set(a.userId, a);
+        }
+
+        const combined = usersList.map((u) => {
+          const uid = String(u.userId || '');
+          const priv = profileMap.get(uid);
+          const adm = adminMap.get(uid);
+          const email = String(priv?.email || adm?.email || '');
+          const rawAdminRole = String(adm?.role || '');
+          let effectiveRole = String(u.role || 'user');
+          if (
+            rawAdminRole === 'super_admin' ||
+            rawAdminRole === 'superadmin' ||
+            email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+          ) {
+            effectiveRole = 'superadmin';
+          } else if (rawAdminRole === 'admin') {
+            effectiveRole = 'admin';
+          } else if (effectiveRole === 'owner') {
+            effectiveRole = 'user';
+          }
+
+          return {
+            userId: uid,
+            fullName: String(u.fullName || 'CarPing User'),
+            email,
+            phone: String(priv?.phone || ''),
+            preferredLanguage: String(u.preferredLanguage || 'en'),
+            role: effectiveRole,
+            accountStatus: String(u.accountStatus || 'active'),
+            createdAt: u.createdAt || null,
+            updatedAt: u.updatedAt || null,
+          };
+        });
+
+        res.json({ users: combined });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to fetch users',
+        });
+      }
+    }
+  );
+
+  // Super Admin User Management: Add User (requires Firebase Admin SDK for password/Auth user)
+  router.post(
+    '/admin/users',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const actor = req.user!;
+      const idToken = req.idToken!;
+      const adminAuth = getAdminAuth();
+      if (!adminAuth) {
+        res.status(503).json({
+          error:
+            'Firebase Admin SDK (FIREBASE_SERVICE_ACCOUNT_KEY) is required on the server to create new login accounts with passwords. Configure FIREBASE_SERVICE_ACCOUNT_KEY in Secrets and restart.',
+        });
+        return;
+      }
+
+      const fullName = sanitizeText(req.body?.fullName, 120);
+      const email = sanitizeText(req.body?.email, 200).toLowerCase();
+      const phone = sanitizeText(req.body?.phone, 30);
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const role = ['user', 'admin', 'superadmin'].includes(String(req.body?.role))
+        ? String(req.body.role)
+        : 'user';
+      const preferredLanguage = ['en', 'hi', 'mr'].includes(
+        String(req.body?.preferredLanguage)
+      )
+        ? String(req.body.preferredLanguage)
+        : 'en';
+      const accountStatus = req.body?.accountStatus === 'suspended' ? 'suspended' : 'active';
+
+      if (!fullName || !email || !email.includes('@')) {
+        res.status(400).json({ error: 'Valid full name and email address are required.' });
+        return;
+      }
+      if (password.length < 6) {
+        res.status(400).json({ error: 'Initial password must be at least 6 characters.' });
+        return;
+      }
+
+      try {
+        const createdAuthUser = await adminAuth.createUser({
+          email,
+          password,
+          displayName: fullName,
+          emailVerified: true,
+          disabled: accountStatus === 'suspended',
+        });
+        const newUid = createdAuthUser.uid;
+        const auditId = generateId('aud');
+
+        const writes: CommitWrite[] = [
+          {
+            docPath: `users/${newUid}`,
+            data: {
+              userId: newUid,
+              fullName,
+              preferredLanguage,
+              role,
+              accountStatus,
+              createdAt: SERVER_TIMESTAMP_SENTINEL,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+          },
+          {
+            docPath: `privateProfiles/${newUid}`,
+            data: {
+              userId: newUid,
+              email,
+              phone,
+              alternatePhone: '',
+              whatsappNumber: phone,
+              preferences: {
+                inAppAlerts: true,
+                emailAlerts: true,
+                smsAlerts: false,
+                whatsappAlerts: false,
+              },
+              privacySettings: {
+                allowAnonymousMessages: true,
+                allowMaskedCalls: false,
+                enableEmergencyNotifications: true,
+              },
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+          },
+          {
+            docPath: `auditLogs/${auditId}`,
+            data: {
+              auditId,
+              actorId: actor.uid,
+              action: 'SUPERADMIN_USER_CREATED',
+              entityType: 'user',
+              entityId: newUid,
+              details: { email, role, accountStatus },
+              timestamp: SERVER_TIMESTAMP_SENTINEL,
+            },
+          },
+        ];
+
+        if (role === 'admin' || role === 'superadmin') {
+          writes.push({
+            docPath: `admins/${newUid}`,
+            data: {
+              userId: newUid,
+              email,
+              role: role === 'superadmin' ? 'super_admin' : 'admin',
+              createdAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+          });
+        }
+
+        await commitWrites(writes, idToken);
+
+        res.status(201).json({
+          success: true,
+          user: {
+            userId: newUid,
+            fullName,
+            email,
+            phone,
+            preferredLanguage,
+            role,
+            accountStatus,
+          },
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to create user account',
+        });
+      }
+    }
+  );
+
+  // Super Admin User Management: Edit User / Role / Password
+  router.patch(
+    '/admin/users/:userId',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const actor = req.user!;
+      const idToken = req.idToken!;
+      const targetUserId = sanitizeText(req.params.userId, 128);
+      if (!targetUserId) {
+        res.status(400).json({ error: 'Valid userId is required.' });
+        return;
+      }
+
+      const fullName =
+        req.body?.fullName !== undefined ? sanitizeText(req.body.fullName, 120) : undefined;
+      const email =
+        req.body?.email !== undefined
+          ? sanitizeText(req.body.email, 200).toLowerCase()
+          : undefined;
+      const phone =
+        req.body?.phone !== undefined ? sanitizeText(req.body.phone, 30) : undefined;
+      const role = ['user', 'admin', 'superadmin'].includes(String(req.body?.role))
+        ? String(req.body.role)
+        : undefined;
+      const accountStatus =
+        req.body?.accountStatus === 'suspended' || req.body?.accountStatus === 'active'
+          ? String(req.body.accountStatus)
+          : undefined;
+      const preferredLanguage = ['en', 'hi', 'mr'].includes(
+        String(req.body?.preferredLanguage)
+      )
+        ? String(req.body.preferredLanguage)
+        : undefined;
+      const newPassword =
+        typeof req.body?.newPassword === 'string' && req.body.newPassword.length > 0
+          ? req.body.newPassword
+          : undefined;
+
+      if (newPassword && newPassword.length < 6) {
+        res.status(400).json({ error: 'New password must be at least 6 characters.' });
+        return;
+      }
+
+      const adminAuth = getAdminAuth();
+      if (newPassword && !adminAuth) {
+        res.status(503).json({
+          error:
+            'Firebase Admin SDK (FIREBASE_SERVICE_ACCOUNT_KEY) is required to directly overwrite a user password. Add FIREBASE_SERVICE_ACCOUNT_KEY in Secrets or use "Send Password Reset Email".',
+        });
+        return;
+      }
+
+      try {
+        const [existingUser, existingPriv, existingAdmin] = await Promise.all([
+          getDocByPath(`users/${targetUserId}`, idToken),
+          getDocByPath(`privateProfiles/${targetUserId}`, idToken),
+          getDocByPath(`admins/${targetUserId}`, idToken),
+        ]);
+
+        if (!existingUser) {
+          res.status(404).json({ error: 'User profile not found.' });
+          return;
+        }
+
+        const effectiveEmail = email || String(existingPriv?.email || existingAdmin?.email || '');
+        const effectiveName = fullName || String(existingUser.fullName || 'CarPing User');
+
+        if (adminAuth) {
+          const authUpdates: {
+            email?: string;
+            displayName?: string;
+            password?: string;
+            disabled?: boolean;
+          } = {};
+          if (email) authUpdates.email = email;
+          if (fullName) authUpdates.displayName = fullName;
+          if (newPassword) authUpdates.password = newPassword;
+          if (accountStatus) authUpdates.disabled = accountStatus === 'suspended';
+          if (Object.keys(authUpdates).length > 0) {
+            await adminAuth.updateUser(targetUserId, authUpdates);
+          }
+        }
+
+        const writes: CommitWrite[] = [];
+        const userPatch: Record<string, unknown> = {
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        };
+        const userMergeFields = ['updatedAt'];
+
+        if (fullName) {
+          userPatch.fullName = fullName;
+          userMergeFields.push('fullName');
+        }
+        if (preferredLanguage) {
+          userPatch.preferredLanguage = preferredLanguage;
+          userMergeFields.push('preferredLanguage');
+        }
+        if (role) {
+          userPatch.role = role;
+          userMergeFields.push('role');
+        }
+        if (accountStatus) {
+          userPatch.accountStatus = accountStatus;
+          userMergeFields.push('accountStatus');
+        }
+
+        writes.push({
+          docPath: `users/${targetUserId}`,
+          data: userPatch,
+          mergeFields: userMergeFields,
+        });
+
+        if (existingPriv) {
+          const privPatch: Record<string, unknown> = {
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          };
+          const privMergeFields = ['updatedAt'];
+          if (email) {
+            privPatch.email = email;
+            privMergeFields.push('email');
+          }
+          if (phone !== undefined) {
+            privPatch.phone = phone;
+            privMergeFields.push('phone');
+          }
+          writes.push({
+            docPath: `privateProfiles/${targetUserId}`,
+            data: privPatch,
+            mergeFields: privMergeFields,
+          });
+        } else if (effectiveEmail) {
+          writes.push({
+            docPath: `privateProfiles/${targetUserId}`,
+            data: {
+              userId: targetUserId,
+              email: effectiveEmail,
+              phone: phone || '',
+              alternatePhone: '',
+              whatsappNumber: phone || '',
+              preferences: {
+                inAppAlerts: true,
+                emailAlerts: true,
+                smsAlerts: false,
+                whatsappAlerts: false,
+              },
+              privacySettings: {
+                allowAnonymousMessages: true,
+                allowMaskedCalls: false,
+                enableEmergencyNotifications: true,
+              },
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+          });
+        }
+
+        if (role === 'admin' || role === 'superadmin') {
+          const adminRoleValue = role === 'superadmin' ? 'super_admin' : 'admin';
+          if (existingAdmin) {
+            writes.push({
+              docPath: `admins/${targetUserId}`,
+              data: {
+                userId: targetUserId,
+                email: effectiveEmail || String(existingAdmin.email || ''),
+                role: adminRoleValue,
+              },
+              mergeFields: ['email', 'role'],
+            });
+          } else {
+            writes.push({
+              docPath: `admins/${targetUserId}`,
+              data: {
+                userId: targetUserId,
+                email: effectiveEmail || `${targetUserId}@carping.local`,
+                role: adminRoleValue,
+                createdAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+            });
+          }
+        }
+
+        const auditId = generateId('aud');
+        writes.push({
+          docPath: `auditLogs/${auditId}`,
+          data: {
+            auditId,
+            actorId: actor.uid,
+            action: newPassword ? 'SUPERADMIN_USER_PASSWORD_AND_PROFILE_UPDATED' : 'SUPERADMIN_USER_UPDATED',
+            entityType: 'user',
+            entityId: targetUserId,
+            details: {
+              role: role || String(existingUser.role),
+              accountStatus: accountStatus || String(existingUser.accountStatus),
+              passwordChanged: Boolean(newPassword),
+            },
+            timestamp: SERVER_TIMESTAMP_SENTINEL,
+          },
+        });
+
+        await commitWrites(writes, idToken);
+
+        if (role === 'user' && existingAdmin) {
+          await deleteDocByPath(`admins/${targetUserId}`, idToken);
+        }
+
+        res.json({
+          success: true,
+          userId: targetUserId,
+          fullName: effectiveName,
+          email: effectiveEmail,
+          role: role || String(existingUser.role),
+          passwordChanged: Boolean(newPassword),
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to update user',
+        });
+      }
+    }
+  );
+
+  // Super Admin User Management: Delete User
+  router.delete(
+    '/admin/users/:userId',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const actor = req.user!;
+      const idToken = req.idToken!;
+      const targetUserId = sanitizeText(req.params.userId, 128);
+
+      if (!targetUserId) {
+        res.status(400).json({ error: 'Valid userId is required.' });
+        return;
+      }
+      if (targetUserId === actor.uid) {
+        res.status(400).json({ error: 'You cannot delete your own active Super Admin account.' });
+        return;
+      }
+
+      try {
+        const adminAuth = getAdminAuth();
+        if (adminAuth) {
+          try {
+            await adminAuth.deleteUser(targetUserId);
+          } catch (authErr: unknown) {
+            const msg = authErr instanceof Error ? authErr.message : String(authErr);
+            if (!msg.includes('user-not-found') && !msg.includes('no user record')) {
+              throw authErr;
+            }
+          }
+        }
+
+        await Promise.all([
+          deleteDocByPath(`users/${targetUserId}`, idToken),
+          deleteDocByPath(`privateProfiles/${targetUserId}`, idToken),
+          deleteDocByPath(`admins/${targetUserId}`, idToken),
+        ]);
+
+        const auditId = generateId('aud');
+        await commitWrites(
+          [
+            {
+              docPath: `auditLogs/${auditId}`,
+              data: {
+                auditId,
+                actorId: actor.uid,
+                action: 'SUPERADMIN_USER_DELETED',
+                entityType: 'user',
+                entityId: targetUserId,
+                details: { authDeleted: Boolean(adminAuth) },
+                timestamp: SERVER_TIMESTAMP_SENTINEL,
+              },
+            },
+          ],
+          idToken
+        );
+
+        res.json({
+          success: true,
+          userId: targetUserId,
+          authAccountDeleted: Boolean(adminAuth),
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to delete user',
         });
       }
     }
@@ -1743,6 +2321,88 @@ export function createApiRouter() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to submit support ticket',
+      });
+    }
+  });
+
+  // Send Family / Organization Invitation Email
+  router.post('/invitations/send-email', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const idToken = req.idToken!;
+    const rate = checkRateLimit(`invite_email:${user.uid}`, 15, 10 * 60 * 1000);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Too many invitation emails sent. Wait ${rate.retryAfterSec} seconds.`,
+      });
+      return;
+    }
+
+    const recipientEmail = sanitizeText(req.body?.recipientEmail, 200).toLowerCase();
+    const inviteType = req.body?.inviteType === 'organization' ? 'organization' : 'household';
+    const entityName = sanitizeText(req.body?.entityName, 160) || 'CarPing Shared Vehicles';
+    const roleLabel = sanitizeText(req.body?.roleLabel, 80) || 'Member';
+    const membershipId = sanitizeText(req.body?.membershipId, 160);
+
+    if (!recipientEmail || !recipientEmail.includes('@')) {
+      res.status(400).json({ error: 'Valid recipient email address is required.' });
+      return;
+    }
+
+    const acceptUrlPath =
+      inviteType === 'organization' ? '/organization/dashboard' : '/dashboard/family';
+
+    try {
+      const result = await EmailNotificationProvider.sendInvitation({
+        recipientEmail,
+        inviterName: user.name || user.email || 'A CarPing Owner',
+        inviterEmail: user.email,
+        inviteType,
+        entityName,
+        roleLabel,
+        acceptUrlPath,
+      });
+
+      if (result.status === 'failed') {
+        res.status(502).json({
+          success: false,
+          emailResult: result,
+          error: result.detail,
+        });
+        return;
+      }
+
+      if (membershipId) {
+        const auditId = generateId('aud');
+        await commitWrites(
+          [
+            {
+              docPath: `auditLogs/${auditId}`,
+              data: {
+                auditId,
+                actorId: user.uid,
+                action: 'INVITATION_EMAIL_DISPATCHED',
+                entityType: inviteType,
+                entityId: membershipId,
+                details: {
+                  recipientEmail,
+                  status: result.status,
+                  mode: result.mode,
+                },
+                timestamp: SERVER_TIMESTAMP_SENTINEL,
+              },
+            },
+          ],
+          idToken
+        ).catch(() => {});
+      }
+
+      res.json({
+        success: result.status === 'delivered' || result.status === 'simulated',
+        emailResult: result,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to send invitation email',
       });
     }
   });

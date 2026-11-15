@@ -5,16 +5,28 @@ import {
   where,
   onSnapshot,
   doc,
+  getDoc,
   setDoc,
   updateDoc,
   deleteDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { Users, PhoneCall, FileText, ShoppingBag, Settings, Trash2, Plus } from 'lucide-react';
+import {
+  Users,
+  PhoneCall,
+  FileText,
+  ShoppingBag,
+  Settings,
+  Trash2,
+  Plus,
+  Mail,
+} from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
+import { FULLSTACK_APP_ORIGIN, isJsonResponse } from '../../services/tagFallback.ts';
 import type {
   EmergencyContact,
   HouseholdMember,
@@ -25,11 +37,17 @@ import type {
 } from '../../types/index.ts';
 
 export function FamilyPage() {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, getIdToken } = useAuth();
   const [members, setMembers] = useState<HouseholdMember[]>([]);
   const [invitedToMe, setInvitedToMe] = useState<HouseholdMember[]>([]);
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'co_manager' | 'alert_responder' | 'alert_viewer'>('alert_responder');
+  const [sending, setSending] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  const [inviteFeedback, setInviteFeedback] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -40,7 +58,10 @@ export function FamilyPage() {
     );
     const u2 = firebaseUser.email
       ? onSnapshot(
-          query(collection(db, 'householdMembers'), where('memberEmail', '==', firebaseUser.email)),
+          query(
+            collection(db, 'householdMembers'),
+            where('memberEmail', '==', firebaseUser.email.toLowerCase())
+          ),
           (snap) => setInvitedToMe(snap.docs.map((d) => d.data() as HouseholdMember)),
           (err) => handleFirestoreError(err, OperationType.LIST, 'householdMembers')
         )
@@ -51,36 +72,155 @@ export function FamilyPage() {
     };
   }, [firebaseUser]);
 
+  const dispatchInviteEmail = async (params: {
+    recipientEmail: string;
+    householdName: string;
+    roleValue: string;
+    membershipId: string;
+  }) => {
+    const idToken = await getIdToken();
+    if (!idToken) {
+      return {
+        type: 'warning' as const,
+        text: `Invitation saved in Firestore for ${params.recipientEmail}, but your session token expired before sending email.`,
+      };
+    }
+
+    try {
+      const res = await fetch('/api/invitations/send-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          recipientEmail: params.recipientEmail,
+          inviteType: 'household',
+          entityName: params.householdName,
+          roleLabel: params.roleValue.replace(/_/g, ' '),
+          membershipId: params.membershipId,
+        }),
+      });
+
+      if (!isJsonResponse(res)) {
+        return {
+          type: 'warning' as const,
+          text: `Invitation saved for ${params.recipientEmail}, but automated email sending requires the full-stack backend server (${FULLSTACK_APP_ORIGIN}/dashboard/family). The invitee can still sign in and accept directly on the Family page.`,
+        };
+      }
+
+      const data = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        emailResult?: { status?: string; detail?: string };
+      };
+
+      if (!res.ok) {
+        return {
+          type: 'error' as const,
+          text: `Invitation saved, but email delivery failed: ${data.error || data.emailResult?.detail || 'SMTP error'}.`,
+        };
+      }
+
+      return {
+        type: 'success' as const,
+        text:
+          data.emailResult?.detail ||
+          `Invitation saved and email sent to ${params.recipientEmail}.`,
+      };
+    } catch (err) {
+      return {
+        type: 'error' as const,
+        text: `Invitation saved, but email request failed: ${err instanceof Error ? err.message : 'Network error'}.`,
+      };
+    }
+  };
+
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !email.trim()) return;
+    setSending(true);
+    setInviteFeedback(null);
+
+    const cleanEmail = email.trim().toLowerCase();
     const householdId = `hh_${firebaseUser.uid.slice(0, 12)}`;
-    const membershipId = `${householdId}_${email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
-    await setDoc(doc(db, 'households', householdId), {
-      householdId,
-      primaryOwnerId: firebaseUser.uid,
-      name: `${firebaseUser.displayName || 'Family'} Household`,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    const householdName = `${firebaseUser.displayName || 'Family'} Household`;
+    const membershipId = `${householdId}_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
+    const permissions = {
+      viewVehicles: true,
+      readAlerts: true,
+      replyAlerts: role !== 'alert_viewer',
+      downloadQr: role === 'co_manager',
+      editVehicles: role === 'co_manager',
+    };
+
+    try {
+      const hhRef = doc(db, 'households', householdId);
+      const hhSnap = await getDoc(hhRef);
+      if (!hhSnap.exists()) {
+        await setDoc(hhRef, {
+          householdId,
+          primaryOwnerId: firebaseUser.uid,
+          name: householdName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const memRef = doc(db, 'householdMembers', membershipId);
+      const memSnap = await getDoc(memRef);
+      if (!memSnap.exists()) {
+        await setDoc(memRef, {
+          membershipId,
+          householdId,
+          primaryOwnerId: firebaseUser.uid,
+          memberEmail: cleanEmail,
+          role,
+          permissions,
+          status: 'invited',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(memRef, {
+          role,
+          permissions,
+          status: 'invited',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const result = await dispatchInviteEmail({
+        recipientEmail: cleanEmail,
+        householdName,
+        roleValue: role,
+        membershipId,
+      });
+      setInviteFeedback(result);
+      setEmail('');
+    } catch (err) {
+      setInviteFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to create invitation.',
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleResendInvite = async (m: HouseholdMember) => {
+    if (!firebaseUser) return;
+    setResendingId(m.membershipId);
+    setInviteFeedback(null);
+    const householdName = `${firebaseUser.displayName || 'Family'} Household`;
+    const result = await dispatchInviteEmail({
+      recipientEmail: m.memberEmail,
+      householdName,
+      roleValue: m.role,
+      membershipId: m.membershipId,
     });
-    await setDoc(doc(db, 'householdMembers', membershipId), {
-      membershipId,
-      householdId,
-      primaryOwnerId: firebaseUser.uid,
-      memberEmail: email.trim().toLowerCase(),
-      role,
-      permissions: {
-        viewVehicles: true,
-        readAlerts: true,
-        replyAlerts: role !== 'alert_viewer',
-        downloadQr: role === 'co_manager',
-        editVehicles: role === 'co_manager',
-      },
-      status: 'invited',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    setEmail('');
+    setInviteFeedback(result);
+    setResendingId(null);
   };
 
   const acceptInvite = async (m: HouseholdMember) => {
@@ -113,8 +253,21 @@ export function FamilyPage() {
             </h2>
           </div>
           <p className="text-xs text-[#64748B]">
-            Share access to your household cars, bikes, and scooters without sharing your login credentials.
+            Share access to your household cars, bikes, and scooters without sharing your login credentials. An email invitation is sent automatically.
           </p>
+          {inviteFeedback && (
+            <div
+              className={`rounded-xl border p-3.5 text-xs ${
+                inviteFeedback.type === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : inviteFeedback.type === 'warning'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-red-200 bg-red-50 text-red-800'
+              }`}
+            >
+              {inviteFeedback.text}
+            </div>
+          )}
           <div className="flex flex-wrap gap-3">
             <input
               type="email"
@@ -135,9 +288,10 @@ export function FamilyPage() {
             </select>
             <button
               type="submit"
-              className="rounded-xl bg-[#FFC900] px-5 py-2.5 text-xs font-bold text-[#0B1D33]"
+              disabled={sending}
+              className="rounded-xl bg-[#FFC900] px-5 py-2.5 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] disabled:opacity-50"
             >
-              Send Invitation
+              {sending ? 'Sending...' : 'Send Invitation'}
             </button>
           </div>
         </form>
@@ -179,22 +333,35 @@ export function FamilyPage() {
           ) : (
             <div className="mt-4 divide-y divide-[#E2E8F0]">
               {members.map((m) => (
-                <div key={m.membershipId} className="flex items-center justify-between py-3 text-sm">
+                <div key={m.membershipId} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                   <div>
                     <p className="font-semibold text-[#0B1D33]">{m.memberEmail}</p>
                     <p className="text-xs text-[#64748B] capitalize">
                       {m.role.replace(/_/g, ' ')} · {m.status}
                     </p>
                   </div>
-                  {m.status !== 'revoked' && (
-                    <button
-                      type="button"
-                      onClick={() => void revokeMember(m.membershipId)}
-                      className="text-xs font-semibold text-red-700 hover:underline"
-                    >
-                      Revoke Access
-                    </button>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {m.status === 'invited' && (
+                      <button
+                        type="button"
+                        disabled={resendingId === m.membershipId}
+                        onClick={() => void handleResendInvite(m)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1 text-xs font-semibold text-[#168B8B] hover:bg-teal-50 disabled:opacity-50"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        {resendingId === m.membershipId ? 'Sending...' : 'Resend Email'}
+                      </button>
+                    )}
+                    {m.status !== 'revoked' && (
+                      <button
+                        type="button"
+                        onClick={() => void revokeMember(m.membershipId)}
+                        className="text-xs font-semibold text-red-700 hover:underline"
+                      >
+                        Revoke Access
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -564,6 +731,7 @@ export function OrdersPage() {
 
 export function SettingsPage() {
   const { firebaseUser, profile, privateProfile } = useAuth();
+  const { soundEnabled, setSoundEnabled, testSound } = useNotifications();
   const { language, setLanguage } = useLanguage();
   const [phone, setPhone] = useState(privateProfile?.phone || '');
   const [whatsappNumber, setWhatsappNumber] = useState(
@@ -688,6 +856,36 @@ export function SettingsPage() {
               />
             </label>
           ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div>
+              <span className="font-medium text-[#0B1D33]">Notification Sounds (Alerts & Chat)</span>
+              <p className="text-xs text-[#64748B]">
+                Plays an instant chime and shows a popup when an alert or chat message arrives.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void testSound('alert')}
+                className="rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-2.5 py-1 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200"
+              >
+                Test Alert Sound
+              </button>
+              <button
+                type="button"
+                onClick={() => void testSound('message')}
+                className="rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-2.5 py-1 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200"
+              >
+                Test Chat Sound
+              </button>
+              <input
+                type="checkbox"
+                checked={soundEnabled}
+                onChange={(e) => setSoundEnabled(e.target.checked)}
+                aria-label="Enable notification sounds"
+              />
+            </div>
+          </div>
         </div>
 
         <div className="space-y-3 border-t border-[#E2E8F0] pt-4 text-sm">

@@ -5,13 +5,16 @@ import {
   where,
   onSnapshot,
   doc,
+  getDoc,
   setDoc,
+  updateDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { Building2, Shield, Upload, Plus, Users, Car, AlertTriangle } from 'lucide-react';
+import { Building2, Shield, Upload, Plus, Users, Car, AlertTriangle, Mail } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
+import { FULLSTACK_APP_ORIGIN, isJsonResponse } from '../../services/tagFallback.ts';
 import type {
   AlertRecord,
   Organization,
@@ -20,7 +23,7 @@ import type {
 } from '../../types/index.ts';
 
 export function OrganizationDashboardPage() {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, getIdToken } = useAuth();
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [activeOrg, setActiveOrg] = useState<Organization | null>(null);
   const [members, setMembers] = useState<OrganizationMember[]>([]);
@@ -124,22 +127,77 @@ export function OrganizationDashboardPage() {
     setNewOrg({ name: '', type: 'housing_society', address: '' });
   };
 
+  const dispatchOrgInviteEmail = async (params: {
+    recipientEmail: string;
+    orgName: string;
+    roleValue: string;
+    membershipId: string;
+  }) => {
+    const idToken = await getIdToken();
+    if (!idToken) return `Invited ${params.recipientEmail} (sign in again to dispatch email).`;
+    try {
+      const res = await fetch('/api/invitations/send-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          recipientEmail: params.recipientEmail,
+          inviteType: 'organization',
+          entityName: params.orgName,
+          roleLabel: params.roleValue.replace(/_/g, ' '),
+          membershipId: params.membershipId,
+        }),
+      });
+      if (!isJsonResponse(res)) {
+        return `Saved invite for ${params.recipientEmail}. Automated email dispatch requires ${FULLSTACK_APP_ORIGIN}/organization/dashboard.`;
+      }
+      const data = (await res.json()) as {
+        error?: string;
+        emailResult?: { detail?: string };
+      };
+      if (!res.ok) {
+        return `Saved invite for ${params.recipientEmail}, but email delivery failed: ${data.error || data.emailResult?.detail || 'SMTP error'}`;
+      }
+      return data.emailResult?.detail || `Invitation email sent to ${params.recipientEmail}.`;
+    } catch (err) {
+      return `Saved invite for ${params.recipientEmail}, but email failed: ${err instanceof Error ? err.message : 'Network error'}`;
+    }
+  };
+
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeOrg || !memberEmail.trim()) return;
     const cleanEmail = memberEmail.trim().toLowerCase();
     const membershipId = `${activeOrg.organizationId}_${cleanEmail.replace(/[^a-z0-9]/g, '_')}`;
-    await setDoc(doc(db, 'organizationMembers', membershipId), {
-      membershipId,
-      organizationId: activeOrg.organizationId,
-      email: cleanEmail,
-      role: memberRole,
-      status: 'invited',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const memRef = doc(db, 'organizationMembers', membershipId);
+    const existingSnap = await getDoc(memRef);
+    if (!existingSnap.exists()) {
+      await setDoc(memRef, {
+        membershipId,
+        organizationId: activeOrg.organizationId,
+        email: cleanEmail,
+        role: memberRole,
+        status: 'invited',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(memRef, {
+        role: memberRole,
+        status: 'invited',
+        updatedAt: serverTimestamp(),
+      });
+    }
     setMemberEmail('');
-    setStatusMsg(`Invited ${cleanEmail} as ${memberRole.replace(/_/g, ' ')}.`);
+    const msg = await dispatchOrgInviteEmail({
+      recipientEmail: cleanEmail,
+      orgName: activeOrg.name,
+      roleValue: memberRole,
+      membershipId,
+    });
+    setStatusMsg(msg);
   };
 
   const handleBulkCsvImport = async () => {
@@ -426,13 +484,31 @@ export function OrganizationDashboardPage() {
 
                 <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 divide-y divide-[#E2E8F0]">
                   {members.map((m) => (
-                    <div key={m.membershipId} className="flex items-center justify-between py-3 text-sm">
+                    <div key={m.membershipId} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                       <div>
                         <p className="font-semibold text-[#0B1D33]">{m.email}</p>
                         <p className="text-xs text-[#64748B] capitalize">
                           {m.role.replace(/_/g, ' ')} · {m.status}
                         </p>
                       </div>
+                      {m.status === 'invited' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const msg = await dispatchOrgInviteEmail({
+                              recipientEmail: m.email,
+                              orgName: activeOrg.name,
+                              roleValue: m.role,
+                              membershipId: m.membershipId,
+                            });
+                            setStatusMsg(msg);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1 text-xs font-semibold text-[#168B8B] hover:bg-teal-50"
+                        >
+                          <Mail className="h-3.5 w-3.5" />
+                          Resend Email
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -1,6 +1,9 @@
 export type LanguageCode = 'en' | 'hi' | 'mr';
 
 export type UserRole =
+  | 'user'
+  | 'admin'
+  | 'superadmin'
   | 'owner'
   | 'family_member'
   | 'security_guard'

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   collection,
   query,
@@ -12,7 +13,9 @@ import {
 import { Send, CheckCircle2, MessageSquare } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
+import { toEpochMillis } from '../../services/tagFallback.ts';
 import type { AlertRecord, ConversationRecord, MessageRecord } from '../../types/index.ts';
 
 const SUGGESTED_REPLIES = [
@@ -32,7 +35,11 @@ export function AlertsPage() {
     if (!firebaseUser) return;
     const unsub = onSnapshot(
       query(collection(db, 'alerts'), where('ownerId', '==', firebaseUser.uid)),
-      (snap) => setAlerts(snap.docs.map((d) => d.data() as AlertRecord)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as AlertRecord);
+        list.sort((a, b) => toEpochMillis(b.createdAt) - toEpochMillis(a.createdAt));
+        setAlerts(list);
+      },
       (err) => handleFirestoreError(err, OperationType.LIST, 'alerts')
     );
     return () => unsub();
@@ -114,6 +121,15 @@ export function AlertsPage() {
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  {a.conversationId && (
+                    <Link
+                      to={`/dashboard/messages?conversationId=${encodeURIComponent(a.conversationId)}`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-[#F5F7FA] px-3.5 py-2 text-xs font-bold text-[#0B1D33] hover:bg-slate-200"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5 text-[#168B8B]" />
+                      Open Chat
+                    </Link>
+                  )}
                   {!['resolved', 'closed'].includes(a.status) ? (
                     <button
                       type="button"
@@ -138,6 +154,9 @@ export function AlertsPage() {
 
 export function MessagesPage() {
   const { firebaseUser } = useAuth();
+  const { markConversationRead } = useNotifications();
+  const [searchParams] = useSearchParams();
+  const targetConversationId = searchParams.get('conversationId');
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [selected, setSelected] = useState<ConversationRecord | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
@@ -150,13 +169,29 @@ export function MessagesPage() {
       query(collection(db, 'conversations'), where('ownerId', '==', firebaseUser.uid)),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as ConversationRecord);
+        list.sort((a, b) => toEpochMillis(b.updatedAt) - toEpochMillis(a.updatedAt));
         setConversations(list);
-        if (!selected && list.length > 0) setSelected(list[0]);
+        setSelected((prev) => {
+          if (targetConversationId) {
+            const match = list.find((c) => c.conversationId === targetConversationId);
+            if (match) return match;
+          }
+          if (prev) {
+            const updatedPrev = list.find((c) => c.conversationId === prev.conversationId);
+            if (updatedPrev) return updatedPrev;
+          }
+          return list.length > 0 ? list[0] : null;
+        });
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
     );
     return () => unsub();
-  }, [firebaseUser]);
+  }, [firebaseUser, targetConversationId]);
+
+  useEffect(() => {
+    if (!selected?.conversationId) return;
+    markConversationRead(selected.conversationId);
+  }, [selected?.conversationId, markConversationRead]);
 
   useEffect(() => {
     if (!selected?.visitorTokenHash) {
@@ -167,9 +202,7 @@ export function MessagesPage() {
       collection(db, 'publicConversations', selected.visitorTokenHash, 'messages'),
       (snap) => {
         const list = snap.docs.map((d) => d.data() as MessageRecord);
-        list.sort((a, b) =>
-          String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-        );
+        list.sort((a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt));
         setMessages(list);
       },
       (err) =>

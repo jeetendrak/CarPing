@@ -185,7 +185,11 @@ export function OverviewPage() {
                       </td>
                       <td className="px-6 py-3.5 text-right">
                         <Link
-                          to="/dashboard/messages"
+                          to={
+                            a.conversationId
+                              ? `/dashboard/messages?conversationId=${encodeURIComponent(a.conversationId)}`
+                              : '/dashboard/messages'
+                          }
                           className="text-xs font-semibold text-[#168B8B] hover:underline"
                         >
                           Respond

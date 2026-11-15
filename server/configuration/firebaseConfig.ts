@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { initializeApp, cert, getApps, type App } from 'firebase-admin/app';
+import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore as getAdminFirestore, type Firestore } from 'firebase-admin/firestore';
 
 export interface FirebaseAppletConfig {
@@ -23,6 +24,7 @@ export const firebaseConfig: FirebaseAppletConfig = JSON.parse(
 
 let adminApp: App | null = null;
 let adminDb: Firestore | null = null;
+let adminAuth: Auth | null = null;
 
 if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
   try {
@@ -35,6 +37,7 @@ if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
       projectId: firebaseConfig.projectId,
     });
     adminDb = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+    adminAuth = getAuth(adminApp);
   } catch (err) {
     console.error('[CarPing] Failed to initialize firebase-admin with service account:', err);
   }
@@ -42,6 +45,10 @@ if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
 
 export function getAdminDb(): Firestore | null {
   return adminDb;
+}
+
+export function getAdminAuth(): Auth | null {
+  return adminAuth;
 }
 
 export interface VerifiedUser {
@@ -139,4 +146,4 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedUs
   };
 }
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'JeetendraKulkarni1@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'jeetendrakulkarni1@gmail.com';

@@ -150,6 +150,95 @@ export const EmailNotificationProvider = {
       };
     }
   },
+  async sendInvitation(params: {
+    recipientEmail: string;
+    inviterName: string;
+    inviterEmail?: string;
+    inviteType: 'household' | 'organization';
+    entityName: string;
+    roleLabel: string;
+    acceptUrlPath: string;
+  }): Promise<ProviderResult> {
+    const smtpUrl = process.env.EMAIL_SMTP_URL || '';
+    if (!smtpUrl) {
+      return {
+        channel: 'email',
+        configured: false,
+        mode: isProd ? 'unconfigured' : 'dev_simulated',
+        status: isProd ? 'unavailable' : 'simulated',
+        detail: isProd
+          ? 'Email SMTP provider not configured.'
+          : `[DEV SIMULATION] Invitation email prepared for ${params.recipientEmail}.`,
+      };
+    }
+
+    try {
+      const transporter = getSmtpTransporter(smtpUrl);
+      const appUrl = (process.env.APP_URL || '').replace(/\/+$/, '');
+      const fullAcceptUrl = `${appUrl}${params.acceptUrlPath}`;
+      const contextLabel =
+        params.inviteType === 'household'
+          ? 'Family Vehicle Sharing'
+          : 'Organization / Society Access';
+
+      const subject = `CarPing Invitation: ${params.inviterName} invited you to ${params.entityName}`;
+      const textBody = [
+        `Hello,`,
+        ``,
+        `${params.inviterName}${params.inviterEmail ? ` (${params.inviterEmail})` : ''} has invited you to join "${params.entityName}" on CarPing (${contextLabel}) as ${params.roleLabel}.`,
+        ``,
+        `Sign in or create a CarPing account using this email address (${params.recipientEmail}) and open the link below to accept your invitation:`,
+        fullAcceptUrl,
+        ``,
+        `CarPing — Scan. Alert. Connect. (Privacy-first vehicle communication)`,
+      ].join('\n');
+
+      const htmlBody = `
+        <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #E2E8F0;border-radius:12px;background:#ffffff;color:#0F172A;">
+          <div style="background:#0B1D33;color:#ffffff;padding:14px 18px;border-radius:8px;">
+            <span style="font-weight:800;font-size:16px;letter-spacing:0.02em;">Car<span style="color:#FFC900;">Ping</span></span>
+            <span style="float:right;font-size:12px;font-weight:700;color:#FFC900;">${escapeHtml(contextLabel.toUpperCase())}</span>
+          </div>
+          <h2 style="margin:20px 0 8px;font-size:18px;color:#0B1D33;">You're invited to ${escapeHtml(params.entityName)}</h2>
+          <p style="margin:0 0 14px;font-size:14px;line-height:1.5;color:#334155;">
+            <strong>${escapeHtml(params.inviterName)}</strong>${params.inviterEmail ? ` (${escapeHtml(params.inviterEmail)})` : ''} invited you as <strong>${escapeHtml(params.roleLabel)}</strong>.
+          </p>
+          <p style="margin:0 0 20px;font-size:13px;line-height:1.5;color:#64748B;">
+            Sign in with <strong>${escapeHtml(params.recipientEmail)}</strong> to view and accept this invitation.
+          </p>
+          <a href="${escapeHtml(fullAcceptUrl)}" style="display:inline-block;background:#FFC900;color:#0B1D33;font-weight:700;font-size:14px;text-decoration:none;padding:12px 20px;border-radius:8px;">Accept Invitation on CarPing</a>
+          <p style="margin:18px 0 0;font-size:11px;color:#94A3B8;">If you weren't expecting this invitation, you can safely ignore this email.</p>
+        </div>
+      `;
+
+      await transporter.sendMail({
+        from: resolveFromAddress(smtpUrl),
+        to: params.recipientEmail,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+
+      return {
+        channel: 'email',
+        configured: true,
+        mode: 'live',
+        status: 'delivered',
+        detail: `Invitation email sent to ${params.recipientEmail}.`,
+      };
+    } catch (err) {
+      return {
+        channel: 'email',
+        configured: true,
+        mode: 'live',
+        status: 'failed',
+        detail:
+          err instanceof Error
+            ? `SMTP delivery failed: ${err.message}`
+            : 'SMTP delivery failed.',
+      };
+    }
+  },
 };
 
 export const WhatsAppNotificationProvider = {

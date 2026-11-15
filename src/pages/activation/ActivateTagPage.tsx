@@ -13,13 +13,19 @@ import { CheckCircle2, KeyRound, ShieldCheck, Plus } from 'lucide-react';
 import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { db } from '../../services/firebase.ts';
+import {
+  activatePhysicalTagDirect,
+  isJsonResponse,
+} from '../../services/tagFallback.ts';
 import type { Vehicle, VehicleType } from '../../types/index.ts';
 
 export function ActivateTagPage() {
   const { firebaseUser, getIdToken } = useAuth();
   const [searchParams] = useSearchParams();
   const [tagInput, setTagInput] = useState(searchParams.get('tag') || '');
-  const [activationPin, setActivationPin] = useState('');
+  const [activationPin, setActivationPin] = useState(
+    (searchParams.get('pin') || '').toUpperCase()
+  );
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [vehicleId, setVehicleId] = useState('');
   const [showQuickAdd, setShowQuickAdd] = useState(false);
@@ -77,11 +83,15 @@ export function ActivateTagPage() {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    await setDoc(doc(db, 'vehicles', id), payload);
-    setVehicles((prev) => [payload, ...prev]);
-    setVehicleId(id);
-    setShowQuickAdd(false);
-    setError('');
+    try {
+      await setDoc(doc(db, 'vehicles', id), payload);
+      setVehicles((prev) => [payload, ...prev]);
+      setVehicleId(id);
+      setShowQuickAdd(false);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save vehicle.');
+    }
   };
 
   const handleActivate = async (e: React.FormEvent) => {
@@ -108,16 +118,27 @@ export function ActivateTagPage() {
           vehicleId,
         }),
       });
-      const data = (await res.json()) as {
-        success?: boolean;
-        message?: string;
-        error?: string;
-      };
-      if (!res.ok) throw new Error(data.error || 'Activation failed');
-      setSuccessMsg(
-        data.message ||
-          'Your CarPing sticker is now active. Anyone scanning this sticker can contact you without seeing your mobile number.'
-      );
+
+      if (isJsonResponse(res)) {
+        const data = (await res.json()) as {
+          success?: boolean;
+          message?: string;
+          error?: string;
+        };
+        if (!res.ok) throw new Error(data.error || 'Activation failed');
+        setSuccessMsg(
+          data.message ||
+            'Your CarPing sticker is now active. Anyone scanning this sticker can contact you without seeing your mobile number.'
+        );
+      } else {
+        const directRes = await activatePhysicalTagDirect({
+          uid: firebaseUser.uid,
+          tagInput: tagInput.trim(),
+          activationPin: activationPin.trim(),
+          vehicleId,
+        });
+        setSuccessMsg(directRes.message);
+      }
       setActivationPin('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Activation error');
