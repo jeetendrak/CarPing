@@ -1,0 +1,820 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'JeetendraKulkarni1@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isBootstrappedAdmin()
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isOrgMember(orgId) {
+      return isSignedIn() && orgId is string && orgId.size() > 0 &&
+        exists(/databases/$(database)/documents/organizationMembers/$(orgId + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/organizationMembers/$(orgId + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    function isOrgAdmin(orgId) {
+      return isOrgMember(orgId) &&
+        get(/databases/$(database)/documents/organizationMembers/$(orgId + '_' + request.auth.uid)).data.role in ['org_admin', 'fleet_manager'];
+    }
+
+    function isHouseholdMember(householdId) {
+      return isSignedIn() && householdId is string && householdId.size() > 0 &&
+        exists(/databases/$(database)/documents/householdMembers/$(householdId + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/householdMembers/$(householdId + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    // 3. Entity Validation Helpers (Strict Keys, Types, Sizes, Identity)
+    function isValidAdmin(d) {
+      return d.keys().hasAll(['userId', 'email', 'role', 'createdAt']) &&
+        d.keys().hasOnly(['userId', 'email', 'role', 'createdAt']) &&
+        isValidId(d.userId) &&
+        d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
+        d.role == 'super_admin' &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidUser(d) {
+      return d.keys().hasAll(['userId', 'fullName', 'preferredLanguage', 'role', 'accountStatus', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['userId', 'fullName', 'preferredLanguage', 'role', 'accountStatus', 'createdAt', 'updatedAt']) &&
+        isValidId(d.userId) &&
+        d.fullName is string && d.fullName.size() >= 1 && d.fullName.size() <= 120 &&
+        d.preferredLanguage in ['en', 'hi', 'mr'] &&
+        d.role in ['owner', 'family_member', 'security_guard', 'org_admin', 'super_admin'] &&
+        d.accountStatus in ['active', 'suspended'] &&
+        d.createdAt is timestamp &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidPrivateProfile(d) {
+      return d.keys().hasAll(['userId', 'email', 'preferences', 'privacySettings', 'updatedAt']) &&
+        d.keys().hasOnly(['userId', 'email', 'phone', 'alternatePhone', 'whatsappNumber', 'preferences', 'privacySettings', 'updatedAt']) &&
+        isValidId(d.userId) &&
+        d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
+        (!('phone' in d) || (d.phone is string && d.phone.size() <= 30)) &&
+        (!('alternatePhone' in d) || (d.alternatePhone is string && d.alternatePhone.size() <= 30)) &&
+        (!('whatsappNumber' in d) || (d.whatsappNumber is string && d.whatsappNumber.size() <= 30)) &&
+        d.preferences is map &&
+        d.privacySettings is map &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidHousehold(d) {
+      return d.keys().hasAll(['householdId', 'primaryOwnerId', 'name', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['householdId', 'primaryOwnerId', 'name', 'createdAt', 'updatedAt']) &&
+        isValidId(d.householdId) &&
+        isValidId(d.primaryOwnerId) &&
+        d.name is string && d.name.size() >= 1 && d.name.size() <= 100 &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidHouseholdMember(d) {
+      return d.keys().hasAll(['membershipId', 'householdId', 'primaryOwnerId', 'memberEmail', 'role', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['membershipId', 'householdId', 'primaryOwnerId', 'userId', 'memberEmail', 'role', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(d.membershipId) &&
+        isValidId(d.householdId) &&
+        isValidId(d.primaryOwnerId) &&
+        (!('userId' in d) || (d.userId is string && d.userId.size() <= 128)) &&
+        d.memberEmail is string && d.memberEmail.size() >= 3 && d.memberEmail.size() <= 200 &&
+        d.role in ['primary_owner', 'co_manager', 'alert_viewer', 'alert_responder'] &&
+        d.permissions is map &&
+        d.status in ['invited', 'active', 'revoked'] &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidOrganization(d) {
+      return d.keys().hasAll(['organizationId', 'ownerId', 'name', 'type', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['organizationId', 'ownerId', 'name', 'type', 'address', 'blocks', 'parkingZones', 'branding', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(d.organizationId) &&
+        isValidId(d.ownerId) &&
+        d.name is string && d.name.size() >= 2 && d.name.size() <= 160 &&
+        d.type in ['housing_society', 'apartment_complex', 'office', 'parking_operator', 'fleet_company'] &&
+        (!('address' in d) || (d.address is string && d.address.size() <= 300)) &&
+        (!('blocks' in d) || (d.blocks is list && d.blocks.size() <= 50)) &&
+        (!('parkingZones' in d) || (d.parkingZones is list && d.parkingZones.size() <= 50)) &&
+        (!('branding' in d) || d.branding is map) &&
+        d.status in ['active', 'pending', 'suspended'] &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidOrganizationMember(d) {
+      return d.keys().hasAll(['membershipId', 'organizationId', 'email', 'role', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['membershipId', 'organizationId', 'userId', 'email', 'fullName', 'role', 'permissions', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(d.membershipId) &&
+        isValidId(d.organizationId) &&
+        (!('userId' in d) || (d.userId is string && d.userId.size() <= 128)) &&
+        d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
+        (!('fullName' in d) || (d.fullName is string && d.fullName.size() <= 120)) &&
+        d.role in ['org_admin', 'security_guard', 'resident', 'employee', 'fleet_manager'] &&
+        (!('permissions' in d) || d.permissions is map) &&
+        d.status in ['invited', 'active', 'revoked'] &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(d) {
+      return d.keys().hasAll(['vehicleId', 'ownerId', 'vehicleType', 'brand', 'model', 'registrationNumber', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['vehicleId', 'ownerId', 'householdId', 'organizationId', 'vehicleType', 'brand', 'model', 'registrationNumber', 'colour', 'description', 'parkingLocation', 'parkingSlot', 'publicDisplaySettings', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(d.vehicleId) &&
+        isValidId(d.ownerId) &&
+        (!('householdId' in d) || (d.householdId is string && d.householdId.size() <= 128)) &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
+        d.vehicleType in ['car', 'bike', 'scooter', 'ev', 'commercial', 'other'] &&
+        d.brand is string && d.brand.size() >= 1 && d.brand.size() <= 80 &&
+        d.model is string && d.model.size() >= 1 && d.model.size() <= 80 &&
+        d.registrationNumber is string && d.registrationNumber.size() >= 2 && d.registrationNumber.size() <= 30 &&
+        (!('colour' in d) || (d.colour is string && d.colour.size() <= 40)) &&
+        (!('description' in d) || (d.description is string && d.description.size() <= 200)) &&
+        (!('parkingLocation' in d) || (d.parkingLocation is string && d.parkingLocation.size() <= 120)) &&
+        (!('parkingSlot' in d) || (d.parkingSlot is string && d.parkingSlot.size() <= 40)) &&
+        (!('publicDisplaySettings' in d) || d.publicDisplaySettings is map) &&
+        d.status in ['active', 'inactive', 'sold'] &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidQrTag(d) {
+      return d.keys().hasAll(['tagId', 'publicTokenHash', 'tagType', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['tagId', 'publicToken', 'publicTokenHash', 'ownerId', 'vehicleId', 'organizationId', 'orderId', 'tagType', 'status', 'scanCount', 'activatedAt', 'createdAt', 'updatedAt']) &&
+        isValidId(d.tagId) &&
+        d.publicTokenHash is string && d.publicTokenHash.size() >= 32 && d.publicTokenHash.size() <= 128 &&
+        (!('publicToken' in d) || (d.publicToken is string && d.publicToken.size() <= 128)) &&
+        (!('ownerId' in d) || (d.ownerId is string && d.ownerId.size() <= 128)) &&
+        (!('vehicleId' in d) || (d.vehicleId is string && d.vehicleId.size() <= 128)) &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
+        (!('orderId' in d) || (d.orderId is string && d.orderId.size() <= 128)) &&
+        d.tagType in ['digital', 'physical_car', 'physical_bike', 'fleet', 'society'] &&
+        d.status in ['reserved', 'pending_activation', 'active', 'temporarily_disabled', 'lost', 'suspended', 'revoked', 'transferred'] &&
+        (!('scanCount' in d) || (d.scanCount is number && d.scanCount >= 0)) &&
+        (!('activatedAt' in d) || d.activatedAt is timestamp) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidPublicTagIndex(d) {
+      return d.keys().hasAll(['publicTokenHash', 'tagId', 'status', 'allowAnonymousMessages', 'allowMaskedCalls', 'allowEmergency', 'updatedAt']) &&
+        d.keys().hasOnly(['publicTokenHash', 'tagId', 'vehicleId', 'organizationId', 'vehicleType', 'brand', 'model', 'colour', 'publicDescription', 'status', 'allowAnonymousMessages', 'allowMaskedCalls', 'allowEmergency', 'updatedAt']) &&
+        isValidId(d.publicTokenHash) &&
+        isValidId(d.tagId) &&
+        (!('vehicleId' in d) || (d.vehicleId is string && d.vehicleId.size() <= 128)) &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
+        (!('vehicleType' in d) || (d.vehicleType is string && d.vehicleType.size() <= 40)) &&
+        (!('brand' in d) || (d.brand is string && d.brand.size() <= 80)) &&
+        (!('model' in d) || (d.model is string && d.model.size() <= 80)) &&
+        (!('colour' in d) || (d.colour is string && d.colour.size() <= 40)) &&
+        (!('publicDescription' in d) || (d.publicDescription is string && d.publicDescription.size() <= 200)) &&
+        d.status in ['reserved', 'pending_activation', 'active', 'temporarily_disabled', 'lost', 'suspended', 'revoked', 'transferred'] &&
+        d.allowAnonymousMessages is bool &&
+        d.allowMaskedCalls is bool &&
+        d.allowEmergency is bool &&
+        d.updatedAt is timestamp;
+    }
+
+    function isValidActivationCred(d) {
+      return d.keys().hasAll(['tagId', 'pinSalt', 'activationPinHash', 'status', 'failedAttempts', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['tagId', 'orderId', 'pinSalt', 'activationPinHash', 'status', 'failedAttempts', 'lockedUntil', 'usedBy', 'usedAt', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        isValidId(d.tagId) &&
+        (!('orderId' in d) || (d.orderId is string && d.orderId.size() <= 128)) &&
+        d.pinSalt is string && d.pinSalt.size() >= 8 && d.pinSalt.size() <= 128 &&
+        d.activationPinHash is string && d.activationPinHash.size() >= 32 && d.activationPinHash.size() <= 128 &&
+        d.status in ['pending', 'used', 'revoked', 'expired'] &&
+        d.failedAttempts is number && d.failedAttempts >= 0 && d.failedAttempts <= 100 &&
+        (!('usedBy' in d) || (d.usedBy is string && d.usedBy.size() <= 128)) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidTagInventory(d) {
+      return d.keys().hasAll(['inventoryId', 'tagId', 'fulfilmentStatus', 'assignmentStatus', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['inventoryId', 'tagId', 'organizationId', 'orderId', 'tagType', 'fulfilmentStatus', 'assignmentStatus', 'shippingReference', 'createdAt', 'updatedAt']) &&
+        isValidId(d.inventoryId) &&
+        isValidId(d.tagId) &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
+        (!('orderId' in d) || (d.orderId is string && d.orderId.size() <= 128)) &&
+        (!('tagType' in d) || (d.tagType is string && d.tagType.size() <= 40)) &&
+        d.fulfilmentStatus in ['reserved', 'printed', 'packaged', 'shipped', 'delivered'] &&
+        d.assignmentStatus in ['unassigned', 'assigned', 'activated', 'lost', 'replaced', 'revoked'] &&
+        (!('shippingReference' in d) || (d.shippingReference is string && d.shippingReference.size() <= 120)) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidAlert(d) {
+      return d.keys().hasAll(['alertId', 'tagId', 'vehicleId', 'ownerId', 'issueCategory', 'urgency', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['alertId', 'tagId', 'vehicleId', 'ownerId', 'organizationId', 'vehicleLabel', 'issueCategory', 'message', 'gateNumber', 'parkingSlot', 'locationDescription', 'urgency', 'visitorReference', 'conversationId', 'status', 'createdAt', 'updatedAt', 'resolvedAt']) &&
+        isValidId(d.alertId) &&
+        isValidId(d.tagId) &&
+        isValidId(d.vehicleId) &&
+        isValidId(d.ownerId) &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
+        (!('vehicleLabel' in d) || (d.vehicleLabel is string && d.vehicleLabel.size() <= 120)) &&
+        d.issueCategory is string && d.issueCategory.size() >= 1 && d.issueCategory.size() <= 80 &&
+        (!('message' in d) || (d.message is string && d.message.size() <= 500)) &&
+        (!('gateNumber' in d) || (d.gateNumber is string && d.gateNumber.size() <= 40)) &&
+        (!('parkingSlot' in d) || (d.parkingSlot is string && d.parkingSlot.size() <= 40)) &&
+        (!('locationDescription' in d) || (d.locationDescription is string && d.locationDescription.size() <= 200)) &&
+        d.urgency in ['low', 'medium', 'high', 'emergency'] &&
+        (!('visitorReference' in d) || (d.visitorReference is string && d.visitorReference.size() <= 80)) &&
+        (!('conversationId' in d) || (d.conversationId is string && d.conversationId.size() <= 128)) &&
+        d.status in ['new', 'acknowledged', 'in_progress', 'resolved', 'closed'] &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidConversation(d) {
+      return d.keys().hasAll(['conversationId', 'alertId', 'ownerId', 'visitorTokenHash', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['conversationId', 'alertId', 'tagId', 'vehicleId', 'ownerId', 'visitorTokenHash', 'vehicleLabel', 'issueCategory', 'status', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        isValidId(d.conversationId) &&
+        isValidId(d.alertId) &&
+        isValidId(d.ownerId) &&
+        d.visitorTokenHash is string && d.visitorTokenHash.size() >= 32 && d.visitorTokenHash.size() <= 128 &&
+        (!('tagId' in d) || (d.tagId is string && d.tagId.size() <= 128)) &&
+        (!('vehicleId' in d) || (d.vehicleId is string && d.vehicleId.size() <= 128)) &&
+        (!('vehicleLabel' in d) || (d.vehicleLabel is string && d.vehicleLabel.size() <= 120)) &&
+        (!('issueCategory' in d) || (d.issueCategory is string && d.issueCategory.size() <= 80)) &&
+        d.status in ['new', 'active', 'waiting_for_owner', 'waiting_for_visitor', 'resolved', 'closed', 'expired', 'suspended'] &&
+        (!('expiresAt' in d) || d.expiresAt is timestamp) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidPublicConversation(d) {
+      return d.keys().hasAll(['visitorTokenHash', 'conversationId', 'alertId', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['visitorTokenHash', 'conversationId', 'alertId', 'vehicleLabel', 'issueCategory', 'status', 'expiresAt', 'createdAt', 'updatedAt']) &&
+        isValidId(d.visitorTokenHash) &&
+        isValidId(d.conversationId) &&
+        isValidId(d.alertId) &&
+        (!('vehicleLabel' in d) || (d.vehicleLabel is string && d.vehicleLabel.size() <= 120)) &&
+        (!('issueCategory' in d) || (d.issueCategory is string && d.issueCategory.size() <= 80)) &&
+        d.status in ['new', 'active', 'waiting_for_owner', 'waiting_for_visitor', 'resolved', 'closed', 'expired', 'suspended'] &&
+        (!('expiresAt' in d) || d.expiresAt is timestamp) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidMessage(d) {
+      return d.keys().hasAll(['messageId', 'conversationId', 'senderType', 'message', 'createdAt']) &&
+        d.keys().hasOnly(['messageId', 'conversationId', 'senderType', 'message', 'deliveryStatus', 'createdAt']) &&
+        isValidId(d.messageId) &&
+        isValidId(d.conversationId) &&
+        d.senderType in ['visitor', 'owner', 'system'] &&
+        d.message is string && d.message.size() >= 1 && d.message.size() <= 1000 &&
+        (!('deliveryStatus' in d) || (d.deliveryStatus is string && d.deliveryStatus.size() <= 30)) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidEmergencyContact(d) {
+      return d.keys().hasAll(['contactId', 'ownerId', 'name', 'phone', 'relationship', 'consentGiven', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['contactId', 'ownerId', 'name', 'phone', 'relationship', 'notifyOnEmergency', 'consentGiven', 'createdAt', 'updatedAt']) &&
+        isValidId(d.contactId) &&
+        isValidId(d.ownerId) &&
+        d.name is string && d.name.size() >= 1 && d.name.size() <= 100 &&
+        d.phone is string && d.phone.size() >= 6 && d.phone.size() <= 30 &&
+        d.relationship is string && d.relationship.size() >= 1 && d.relationship.size() <= 60 &&
+        (!('notifyOnEmergency' in d) || d.notifyOnEmergency is bool) &&
+        d.consentGiven is bool &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidVehicleDocument(d) {
+      return d.keys().hasAll(['documentId', 'vehicleId', 'ownerId', 'documentType', 'name', 'expiryDate', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['documentId', 'vehicleId', 'ownerId', 'documentType', 'name', 'expiryDate', 'reminderDays', 'fileUrl', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(d.documentId) &&
+        isValidId(d.vehicleId) &&
+        isValidId(d.ownerId) &&
+        d.documentType in ['insurance', 'puc', 'permit', 'fitness', 'rc', 'other'] &&
+        d.name is string && d.name.size() >= 1 && d.name.size() <= 120 &&
+        d.expiryDate is string && d.expiryDate.size() >= 8 && d.expiryDate.size() <= 30 &&
+        (!('reminderDays' in d) || (d.reminderDays is list && d.reminderDays.size() <= 10)) &&
+        (!('fileUrl' in d) || (d.fileUrl is string && d.fileUrl.size() <= 500)) &&
+        (!('status' in d) || (d.status is string && d.status.size() <= 30)) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidOrder(d) {
+      return d.keys().hasAll(['orderId', 'userId', 'items', 'totalAmount', 'currency', 'paymentStatus', 'fulfilmentStatus', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['orderId', 'userId', 'organizationId', 'items', 'subtotal', 'shippingFee', 'discountAmount', 'totalAmount', 'currency', 'paymentStatus', 'fulfilmentStatus', 'shippingDetails', 'invoiceNumber', 'createdAt', 'updatedAt']) &&
+        isValidId(d.orderId) &&
+        isValidId(d.userId) &&
+        (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
+        d.items is list && d.items.size() >= 1 && d.items.size() <= 20 &&
+        (!('subtotal' in d) || d.subtotal is number) &&
+        (!('shippingFee' in d) || d.shippingFee is number) &&
+        (!('discountAmount' in d) || d.discountAmount is number) &&
+        d.totalAmount is number && d.totalAmount >= 0 &&
+        d.currency == 'INR' &&
+        d.paymentStatus in ['pending', 'paid', 'failed', 'refunded'] &&
+        d.fulfilmentStatus in ['pending', 'processing', 'ready', 'shipped', 'delivered', 'cancelled'] &&
+        (!('shippingDetails' in d) || d.shippingDetails is map) &&
+        (!('invoiceNumber' in d) || (d.invoiceNumber is string && d.invoiceNumber.size() <= 60)) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidPayment(d) {
+      return d.keys().hasAll(['paymentId', 'orderId', 'userId', 'provider', 'amount', 'currency', 'status', 'createdAt']) &&
+        d.keys().hasOnly(['paymentId', 'orderId', 'userId', 'provider', 'providerOrderId', 'providerPaymentId', 'amount', 'currency', 'status', 'mode', 'verifiedAt', 'createdAt']) &&
+        isValidId(d.paymentId) &&
+        isValidId(d.orderId) &&
+        isValidId(d.userId) &&
+        d.provider in ['razorpay', 'dev_test'] &&
+        (!('providerOrderId' in d) || (d.providerOrderId is string && d.providerOrderId.size() <= 128)) &&
+        (!('providerPaymentId' in d) || (d.providerPaymentId is string && d.providerPaymentId.size() <= 128)) &&
+        d.amount is number && d.amount >= 0 &&
+        d.currency == 'INR' &&
+        d.status in ['created', 'captured', 'failed', 'refunded'] &&
+        (!('mode' in d) || d.mode in ['test', 'production']) &&
+        (!('verifiedAt' in d) || d.verifiedAt is timestamp) &&
+        d.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(d) {
+      return d.keys().hasAll(['ticketId', 'email', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['ticketId', 'userId', 'name', 'email', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(d.ticketId) &&
+        (!('userId' in d) || (d.userId is string && d.userId.size() <= 128)) &&
+        (!('name' in d) || (d.name is string && d.name.size() <= 120)) &&
+        d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
+        d.subject is string && d.subject.size() >= 2 && d.subject.size() <= 160 &&
+        d.message is string && d.message.size() >= 2 && d.message.size() <= 2000 &&
+        d.status in ['open', 'in_progress', 'resolved', 'closed'] &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(d) {
+      return d.keys().hasAll(['auditId', 'actorId', 'action', 'entityType', 'entityId', 'timestamp']) &&
+        d.keys().hasOnly(['auditId', 'actorId', 'action', 'entityType', 'entityId', 'details', 'timestamp']) &&
+        isValidId(d.auditId) &&
+        isValidId(d.actorId) &&
+        d.action is string && d.action.size() >= 1 && d.action.size() <= 100 &&
+        d.entityType is string && d.entityType.size() >= 1 && d.entityType.size() <= 80 &&
+        d.entityId is string && d.entityId.size() >= 1 && d.entityId.size() <= 128 &&
+        (!('details' in d) || d.details is map) &&
+        d.timestamp is timestamp;
+    }
+
+    // 4. Collection Rules
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidAdmin(incoming()) && (isAdmin() || (isBootstrappedAdmin() && isOwner(userId))) && incoming().userId == userId;
+      allow update, delete: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isSignedIn() && isOwner(userId) &&
+        isValidUser(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().accountStatus == 'active' &&
+        (incoming().role == 'owner' || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming()) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().role == existing().role &&
+          incoming().accountStatus == existing().accountStatus &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredLanguage', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /privateProfiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isSignedIn() && isOwner(userId) &&
+        isValidPrivateProfile(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isSignedIn() && isValidPrivateProfile(incoming()) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'alternatePhone', 'whatsappNumber', 'preferences', 'privacySettings', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /households/{householdId} {
+      allow get: if isValidId(householdId) && (existing().primaryOwnerId == request.auth.uid || isHouseholdMember(householdId) || isAdmin());
+      allow list: if isSignedIn() && (existing().primaryOwnerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(householdId) && isVerifiedEmail() &&
+        isValidHousehold(incoming()) &&
+        incoming().primaryOwnerId == request.auth.uid &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(householdId) && isVerifiedEmail() && isValidHousehold(incoming()) && (
+        isAdmin() || (
+          existing().primaryOwnerId == request.auth.uid &&
+          incoming().primaryOwnerId == existing().primaryOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(householdId) && (existing().primaryOwnerId == request.auth.uid || isAdmin());
+    }
+
+    match /householdMembers/{membershipId} {
+      allow get: if isValidId(membershipId) && (existing().primaryOwnerId == request.auth.uid || existing().userId == request.auth.uid || (isVerifiedEmail() && existing().memberEmail == request.auth.token.email) || isAdmin());
+      allow list: if isSignedIn() && (existing().primaryOwnerId == request.auth.uid || existing().userId == request.auth.uid || existing().memberEmail == request.auth.token.email || isAdmin());
+      allow create: if isValidId(membershipId) && isVerifiedEmail() &&
+        isValidHouseholdMember(incoming()) &&
+        incoming().primaryOwnerId == request.auth.uid &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(membershipId) && isVerifiedEmail() && isValidHouseholdMember(incoming()) && (
+        isAdmin() || (
+          existing().primaryOwnerId == request.auth.uid &&
+          incoming().primaryOwnerId == existing().primaryOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'status', 'updatedAt'])
+        ) || (
+          existing().memberEmail == request.auth.token.email &&
+          incoming().userId == request.auth.uid &&
+          incoming().status == 'active' &&
+          incoming().role == existing().role &&
+          incoming().permissions == existing().permissions &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'status', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(membershipId) && (existing().primaryOwnerId == request.auth.uid || isAdmin());
+    }
+
+    match /organizations/{organizationId} {
+      allow get: if isValidId(organizationId) && (existing().ownerId == request.auth.uid || isOrgMember(organizationId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(organizationId) && isVerifiedEmail() &&
+        isValidOrganization(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(organizationId) && isVerifiedEmail() && isValidOrganization(incoming()) && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || isOrgAdmin(organizationId)) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'blocks', 'parkingZones', 'branding', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /organizationMembers/{membershipId} {
+      allow get: if isValidId(membershipId) && (existing().userId == request.auth.uid || isOrgAdmin(existing().organizationId) || (isVerifiedEmail() && existing().email == request.auth.token.email) || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || existing().email == request.auth.token.email || isAdmin() || isOrgAdmin(existing().organizationId));
+      allow create: if isValidId(membershipId) && isVerifiedEmail() &&
+        isValidOrganizationMember(incoming()) && (
+          isAdmin() ||
+          isOrgAdmin(incoming().organizationId) ||
+          (exists(/databases/$(database)/documents/organizations/$(incoming().organizationId)) &&
+           get(/databases/$(database)/documents/organizations/$(incoming().organizationId)).data.ownerId == request.auth.uid)
+        ) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(membershipId) && isVerifiedEmail() && isValidOrganizationMember(incoming()) && (
+        isAdmin() ||
+        (isOrgAdmin(existing().organizationId) && incoming().organizationId == existing().organizationId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'permissions', 'status', 'fullName', 'updatedAt'])) ||
+        (existing().email == request.auth.token.email && incoming().userId == request.auth.uid && incoming().status == 'active' && incoming().role == existing().role && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'status', 'updatedAt']))
+      );
+      allow delete: if isValidId(membershipId) && (isOrgAdmin(existing().organizationId) || isAdmin());
+    }
+
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isHouseholdMember(existing().householdId) ||
+        isOrgMember(existing().organizationId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin() ||
+        (existing().organizationId is string && isOrgMember(existing().organizationId)) ||
+        (existing().householdId is string && isHouseholdMember(existing().householdId))
+      );
+      allow create: if isValidId(vehicleId) && isVerifiedEmail() &&
+        isValidVehicle(incoming()) &&
+        (incoming().ownerId == request.auth.uid || isOrgAdmin(incoming().organizationId) || isAdmin()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(vehicleId) && isVerifiedEmail() && isValidVehicle(incoming()) && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || isOrgAdmin(existing().organizationId)) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['householdId', 'organizationId', 'vehicleType', 'brand', 'model', 'registrationNumber', 'colour', 'description', 'parkingLocation', 'parkingSlot', 'publicDisplaySettings', 'status', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(vehicleId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /qrTags/{tagId} {
+      allow get: if isValidId(tagId) && isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        existing().status == 'pending_activation' ||
+        isOrgMember(existing().organizationId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin() ||
+        (existing().organizationId is string && isOrgMember(existing().organizationId))
+      );
+      allow create: if isValidId(tagId) && isVerifiedEmail() && isValidQrTag(incoming()) && (
+        isAdmin() ||
+        (incoming().tagType == 'digital' && incoming().ownerId == request.auth.uid) ||
+        isOrgAdmin(incoming().organizationId)
+      ) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(tagId) && isValidQrTag(incoming()) && (
+        isAdmin() || (
+          isVerifiedEmail() &&
+          existing().ownerId == request.auth.uid &&
+          existing().status != 'revoked' &&
+          incoming().publicTokenHash == existing().publicTokenHash &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'status', 'ownerId', 'updatedAt'])
+        ) || (
+          isVerifiedEmail() &&
+          existing().status == 'pending_activation' &&
+          incoming().status == 'active' &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().publicTokenHash == existing().publicTokenHash &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/tagActivationCredentials/$(tagId)) &&
+          getAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)).data.status == 'used' &&
+          getAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)).data.usedBy == request.auth.uid
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /publicTagIndex/{publicTokenHash} {
+      // Unauthenticated get allowed ONLY by exact 256-bit SHA-256 token hash. Listing strictly forbidden.
+      allow get: if isValidId(publicTokenHash);
+      allow list: if false;
+      allow create: if isValidId(publicTokenHash) && isVerifiedEmail() && isValidPublicTagIndex(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(publicTokenHash) && isVerifiedEmail() && isValidPublicTagIndex(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /tagRouting/{tagId} {
+      // Opaque ID routing only (no PII). Never listable.
+      allow get: if isValidId(tagId);
+      allow list: if false;
+      allow create, update: if isValidId(tagId) && isVerifiedEmail() &&
+        incoming().keys().hasAll(['tagId', 'ownerId', 'status', 'updatedAt']) &&
+        incoming().keys().hasOnly(['tagId', 'ownerId', 'vehicleId', 'organizationId', 'status', 'updatedAt']) &&
+        isValidId(incoming().tagId) && isValidId(incoming().ownerId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /tagActivationCredentials/{tagId} {
+      // Never listable by non-admins; pin hashes are HMAC-peppered server-side and never plaintext.
+      allow get: if isValidId(tagId) && (isVerifiedEmail() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(tagId) && isAdmin() && isValidActivationCred(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(tagId) && isValidActivationCred(incoming()) && (
+        isAdmin() || (
+          isVerifiedEmail() &&
+          existing().status == 'pending' &&
+          incoming().pinSalt == existing().pinSalt &&
+          incoming().activationPinHash == existing().activationPinHash &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time && (
+            (incoming().status == 'used' && incoming().usedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedBy', 'usedAt', 'updatedAt'])) ||
+            (incoming().status == 'pending' && incoming().failedAttempts == existing().failedAttempts + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['failedAttempts', 'lockedUntil', 'updatedAt']))
+          )
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /tagInventory/{inventoryId} {
+      allow get: if isValidId(inventoryId) && (isAdmin() || (isSignedIn() && existing().organizationId is string && isOrgMember(existing().organizationId)));
+      allow list: if isSignedIn() && (isAdmin() || (existing().organizationId is string && isOrgMember(existing().organizationId)));
+      allow create, update: if isValidId(inventoryId) && isValidTagInventory(incoming()) && (isAdmin() || isOrgAdmin(incoming().organizationId));
+      allow delete: if isAdmin();
+    }
+
+    match /alerts/{alertId} {
+      allow get: if isValidId(alertId) && isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isOrgMember(existing().organizationId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin() ||
+        (existing().organizationId is string && isOrgMember(existing().organizationId))
+      );
+      // Anonymous visitors OR authenticated guards/members can create an alert referencing an active tag.
+      allow create: if isValidId(alertId) &&
+        isValidAlert(incoming()) &&
+        exists(/databases/$(database)/documents/tagRouting/$(incoming().tagId)) &&
+        get(/databases/$(database)/documents/tagRouting/$(incoming().tagId)).data.status == 'active' &&
+        incoming().status == 'new' &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(alertId) && isVerifiedEmail() && isValidAlert(incoming()) && (
+        isAdmin() || (
+          (existing().ownerId == request.auth.uid || isOrgMember(existing().organizationId)) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().tagId == existing().tagId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(conversationId) &&
+        isValidConversation(incoming()) &&
+        existsAfter(/databases/$(database)/documents/alerts/$(incoming().alertId)) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(conversationId) && isVerifiedEmail() && isValidConversation(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(conversationId) && isSignedIn() && (
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create: if isValidId(conversationId) && isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().conversationId == conversationId &&
+          incoming().createdAt == request.time && (
+            isAdmin() ||
+            (isSignedIn() && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid && incoming().senderType == 'owner') ||
+            (incoming().senderType == 'visitor' && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)))
+          );
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /publicConversations/{visitorTokenHash} {
+      // Strictly token-gated by 256-bit SHA-256 hash; never listable!
+      allow get: if isValidId(visitorTokenHash);
+      allow list: if false;
+      allow create: if isValidId(visitorTokenHash) &&
+        isValidPublicConversation(incoming()) &&
+        incoming().visitorTokenHash == visitorTokenHash &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(visitorTokenHash) && isValidPublicConversation(incoming()) && (
+        isAdmin() || (
+          incoming().visitorTokenHash == existing().visitorTokenHash &&
+          incoming().conversationId == existing().conversationId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(visitorTokenHash);
+        allow create: if isValidId(visitorTokenHash) && isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().createdAt == request.time;
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /emergencyContacts/{contactId} {
+      allow get: if isValidId(contactId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(contactId) && isVerifiedEmail() && isValidEmergencyContact(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(contactId) && isVerifiedEmail() && isValidEmergencyContact(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(contactId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /vehicleDocuments/{documentId} {
+      allow get: if isValidId(documentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(documentId) && isVerifiedEmail() && isValidVehicleDocument(incoming()) && incoming().ownerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(documentId) && isVerifiedEmail() && isValidVehicleDocument(incoming()) && (
+        isAdmin() || (
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time
+        )
+      );
+      allow delete: if isValidId(documentId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(orderId) && isVerifiedEmail() && isValidOrder(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().paymentStatus == 'pending' &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId) && isValidOrder(incoming()) && incoming().updatedAt == request.time && (
+        isAdmin() || (
+          isVerifiedEmail() &&
+          existing().userId == request.auth.uid &&
+          existing().paymentStatus == 'pending' &&
+          incoming().paymentStatus == 'paid' &&
+          incoming().totalAmount == existing().totalAmount &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'fulfilmentStatus', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(paymentId) && isValidPayment(incoming()) && (
+        isAdmin() || (
+          isVerifiedEmail() &&
+          incoming().userId == request.auth.uid &&
+          incoming().provider == 'dev_test' &&
+          incoming().mode == 'test' &&
+          incoming().createdAt == request.time
+        )
+      );
+      allow update: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming());
+      allow delete: if isAdmin();
+    }
+
+    match /supportTickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(ticketId) && isValidSupportTicket(incoming()) && incoming().status == 'open' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(ticketId) && isAdmin() && isValidSupportTicket(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /auditLogs/{auditId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(auditId) && isSignedIn() && isValidAuditLog(incoming()) && incoming().actorId == request.auth.uid && incoming().timestamp == request.time;
+      allow update, delete: if false;
+    }
+
+    match /applicationSettings/{settingsId} {
+      allow get: if settingsId == 'public_catalog' || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+  }
+}

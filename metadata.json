@@ -1,0 +1,6 @@
+{
+  "name": "CarPing",
+  "description": "CarPing — Privacy-First Vehicle Communication Platform. Scan. Alert. Connect. Let anyone reach you about your parked vehicle without sharing your mobile number.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

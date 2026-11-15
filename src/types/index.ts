@@ -1,0 +1,256 @@
+export type LanguageCode = 'en' | 'hi' | 'mr';
+
+export type UserRole =
+  | 'owner'
+  | 'family_member'
+  | 'security_guard'
+  | 'org_admin'
+  | 'super_admin';
+
+export type VehicleType = 'car' | 'bike' | 'scooter' | 'ev' | 'commercial' | 'other';
+
+export type TagStatus =
+  | 'reserved'
+  | 'pending_activation'
+  | 'active'
+  | 'temporarily_disabled'
+  | 'lost'
+  | 'suspended'
+  | 'revoked'
+  | 'transferred';
+
+export interface CarPingUser {
+  userId: string;
+  fullName: string;
+  preferredLanguage: LanguageCode;
+  role: UserRole;
+  accountStatus: 'active' | 'suspended';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PrivateProfile {
+  userId: string;
+  email: string;
+  phone?: string;
+  alternatePhone?: string;
+  whatsappNumber?: string;
+  preferences: {
+    inAppAlerts: boolean;
+    emailAlerts: boolean;
+    smsAlerts: boolean;
+    whatsappAlerts: boolean;
+  };
+  privacySettings: {
+    allowAnonymousMessages: boolean;
+    allowMaskedCalls: boolean;
+    enableEmergencyNotifications: boolean;
+  };
+  updatedAt?: unknown;
+}
+
+export interface Vehicle {
+  vehicleId: string;
+  ownerId: string;
+  householdId?: string;
+  organizationId?: string;
+  vehicleType: VehicleType;
+  brand: string;
+  model: string;
+  registrationNumber: string;
+  colour?: string;
+  description?: string;
+  parkingLocation?: string;
+  parkingSlot?: string;
+  publicDisplaySettings?: {
+    allowAnonymousMessages: boolean;
+    allowMaskedCalls: boolean;
+    allowEmergency: boolean;
+  };
+  status: 'active' | 'inactive' | 'sold';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface QrTag {
+  tagId: string;
+  publicToken?: string;
+  publicTokenHash: string;
+  ownerId?: string;
+  vehicleId?: string;
+  organizationId?: string;
+  orderId?: string;
+  tagType: 'digital' | 'physical_car' | 'physical_bike' | 'fleet' | 'society';
+  status: TagStatus;
+  scanCount?: number;
+  activatedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface AlertRecord {
+  alertId: string;
+  tagId: string;
+  vehicleId: string;
+  ownerId: string;
+  organizationId?: string;
+  vehicleLabel?: string;
+  issueCategory: string;
+  message?: string;
+  gateNumber?: string;
+  parkingSlot?: string;
+  locationDescription?: string;
+  urgency: 'low' | 'medium' | 'high' | 'emergency';
+  visitorReference?: string;
+  conversationId?: string;
+  status: 'new' | 'acknowledged' | 'in_progress' | 'resolved' | 'closed';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  resolvedAt?: unknown;
+}
+
+export interface ConversationRecord {
+  conversationId: string;
+  alertId: string;
+  tagId?: string;
+  vehicleId?: string;
+  ownerId: string;
+  visitorTokenHash: string;
+  vehicleLabel?: string;
+  issueCategory?: string;
+  status:
+    | 'new'
+    | 'active'
+    | 'waiting_for_owner'
+    | 'waiting_for_visitor'
+    | 'resolved'
+    | 'closed'
+    | 'expired'
+    | 'suspended';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MessageRecord {
+  messageId: string;
+  conversationId: string;
+  senderType: 'visitor' | 'owner' | 'system';
+  message: string;
+  deliveryStatus?: string;
+  createdAt?: unknown;
+}
+
+export interface HouseholdMember {
+  membershipId: string;
+  householdId: string;
+  primaryOwnerId: string;
+  userId?: string;
+  memberEmail: string;
+  role: 'primary_owner' | 'co_manager' | 'alert_viewer' | 'alert_responder';
+  permissions: {
+    viewVehicles: boolean;
+    readAlerts: boolean;
+    replyAlerts: boolean;
+    downloadQr: boolean;
+    editVehicles: boolean;
+  };
+  status: 'invited' | 'active' | 'revoked';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Organization {
+  organizationId: string;
+  ownerId: string;
+  name: string;
+  type:
+    | 'housing_society'
+    | 'apartment_complex'
+    | 'office'
+    | 'parking_operator'
+    | 'fleet_company';
+  address?: string;
+  blocks?: string[];
+  parkingZones?: string[];
+  status: 'active' | 'pending' | 'suspended';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface OrganizationMember {
+  membershipId: string;
+  organizationId: string;
+  userId?: string;
+  email: string;
+  fullName?: string;
+  role: 'org_admin' | 'security_guard' | 'resident' | 'employee' | 'fleet_manager';
+  permissions?: Record<string, boolean>;
+  status: 'invited' | 'active' | 'revoked';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface EmergencyContact {
+  contactId: string;
+  ownerId: string;
+  name: string;
+  phone: string;
+  relationship: string;
+  notifyOnEmergency: boolean;
+  consentGiven: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface VehicleDocument {
+  documentId: string;
+  vehicleId: string;
+  ownerId: string;
+  documentType: 'insurance' | 'puc' | 'permit' | 'fitness' | 'rc' | 'other';
+  name: string;
+  expiryDate: string;
+  reminderDays?: number[];
+  fileUrl?: string;
+  status?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface OrderRecord {
+  orderId: string;
+  userId: string;
+  organizationId?: string;
+  items: Array<{
+    productId: string;
+    name: string;
+    tagType: string;
+    tagCount: number;
+    quantity: number;
+    unitPriceInr: number;
+  }>;
+  subtotal: number;
+  shippingFee: number;
+  discountAmount: number;
+  totalAmount: number;
+  currency: 'INR';
+  paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
+  fulfilmentStatus: 'pending' | 'processing' | 'ready' | 'shipped' | 'delivered' | 'cancelled';
+  invoiceNumber?: string;
+  shippingDetails?: Record<string, string>;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CatalogProduct {
+  id: string;
+  name: string;
+  tagline: string;
+  priceInr: number;
+  type: 'digital' | 'physical' | 'pack' | 'society' | 'fleet';
+  tagType: 'digital' | 'physical_car' | 'physical_bike' | 'society' | 'fleet';
+  tagCount: number;
+  shippingFeeInr: number;
+  requiresShipping: boolean;
+  features: string[];
+  recommended?: boolean;
+}

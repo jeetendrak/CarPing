@@ -1,0 +1,2290 @@
+# CARPING — MASTER FULL-STACK APPLICATION DEVELOPMENT PROMPT
+
+## Product: CarPing
+### Tagline: Scan. Alert. Connect.
+### Category: Privacy-First Vehicle Communication Platform
+### Market: India
+### Currency: INR (₹)
+### Application: Responsive Full-Stack SaaS Web Application
+
+---
+
+# 1. YOUR ROLE
+
+Act as an expert SaaS product architect, senior full-stack engineer, Firebase architect, UI/UX designer, security engineer, database architect, e-commerce developer and QA engineer.
+
+Build a complete, commercially viable, scalable web application named **CarPing**.
+
+CarPing is a privacy-first vehicle communication platform that allows anyone to contact a car or bike owner by scanning a unique QR sticker without revealing either person's personal mobile number.
+
+This is not a simple QR generator.
+
+Build a complete working product with:
+- Public marketing website.
+- User registration and authentication.
+- Vehicle onboarding.
+- Multiple vehicle management.
+- Physical QR sticker activation using a secure PIN.
+- Digital QR generation.
+- QR lifecycle management.
+- Anonymous visitor scanning.
+- Parking and emergency alerts.
+- Anonymous two-way messaging.
+- Masked calling architecture.
+- WhatsApp, SMS and email notification architecture.
+- Family vehicle sharing.
+- Society and apartment management.
+- Office management.
+- Fleet management.
+- Security guard portal.
+- QR printing and bulk sticker inventory.
+- E-commerce and payments.
+- Emergency contact management.
+- Vehicle document expiry reminders.
+- Owner dashboard.
+- Organization dashboard.
+- Super admin dashboard.
+- Analytics.
+- Secure database and backend.
+
+Every major module must be properly connected to the database.
+
+Do not stop at creating a visual prototype.
+
+---
+
+# 2. PRODUCT VISION AND REAL-WORLD PROBLEM
+
+People often need to contact vehicle owners because:
+
+- A vehicle is blocking their car.
+- A vehicle is blocking a driveway or entrance.
+- A vehicle is parked in the wrong slot.
+- Headlights have been left on.
+- A car window is open.
+- Someone notices possible vehicle damage.
+- A vehicle alarm is continuously ringing.
+- A vehicle-related emergency occurs.
+- Security personnel need to contact a resident or employee.
+
+Displaying personal mobile numbers on vehicles creates privacy risks, spam, unwanted calls and possible misuse.
+
+Traditional approaches require finding the vehicle owner or contacting building security.
+
+CarPing solves this problem using individual, secure QR tags.
+
+## How CarPing works
+
+1. A vehicle owner registers with CarPing.
+2. The owner registers one or more vehicles.
+3. CarPing creates a unique QR tag for each vehicle.
+4. For physical stickers, the customer receives a secure activation PIN separately inside the packaging.
+5. The owner activates the physical QR tag through their authenticated account.
+6. The sticker is placed on the vehicle.
+7. Anyone can scan it using their regular smartphone camera.
+8. A mobile-friendly web page opens.
+9. The visitor selects the issue and submits an alert or starts a private conversation.
+10. The owner receives a notification and responds securely.
+
+The visitor should not need an application or account.
+
+## Core product promise
+
+"Let Anyone Reach You. Without Sharing Your Number."
+
+Secondary messages:
+
+- Someone scans. You stay private.
+- One scan can solve a parking problem.
+- Your vehicle. Your privacy. Your control.
+- Scan. Alert. Connect.
+
+---
+
+# 3. BRANDING AND DESIGN SYSTEM
+
+Application name: CarPing
+
+Tagline: Scan. Alert. Connect.
+
+Brand characteristics:
+- Modern.
+- Trustworthy.
+- Simple.
+- Friendly.
+- Privacy-focused.
+- Professional.
+- Technology-driven.
+
+## Brand colour palette
+
+| Element | Colour |
+|---|---|
+| Primary Navy | #0B1D33 |
+| Deep Navy | #07182B |
+| Bright Yellow | #FFC900 |
+| White | #FFFFFF |
+| Soft Background | #F5F7FA |
+| Secondary Text | #64748B |
+| Teal Accent | #168B8B |
+| Border | #E2E8F0 |
+
+Use Inter or a similar modern font.
+
+## Design direction
+
+Use the supplied screenshots and visual references as inspiration.
+
+Create an independent CarPing design identity.
+
+The visual language should include:
+
+- Spacious layouts.
+- Rounded white cards.
+- Navy typography.
+- Yellow primary buttons.
+- Subtle shadows.
+- Clean icons.
+- Professional dashboards.
+- Attractive vehicle and QR illustrations.
+- Smooth navigation.
+- Responsive layouts.
+- Simple forms.
+- Clear success and error messages.
+
+The public website should look like a premium Indian SaaS product.
+
+The visitor scanning experience should be extremely simple and mobile-first.
+
+Do not overwhelm users with complicated menus.
+
+---
+
+# 4. MANDATORY FIRST TASK — CREATE A BRAND-NEW FIREBASE PROJECT
+
+This is a compulsory first step.
+
+**Create a completely NEW Firebase project exclusively for CarPing. Do not connect an unrelated existing Firebase project.**
+
+Use Google AI Studio's native Firebase integration.
+
+## Firebase project requirements
+
+1. Initiate Firebase integration in Google AI Studio Build mode.
+2. Create a new Google Cloud/Firebase project.
+3. Use the project display name: CarPing.
+4. Generate a unique project ID based on CarPing.
+5. Select an appropriate India region for Firestore, preferably Mumbai (`asia-south1`).
+6. Provision a new Cloud Firestore database.
+7. Configure Firebase Authentication.
+8. Connect the new Firebase project to the application.
+9. Generate the necessary Firebase code and configuration.
+10. Verify the connection before implementing database-dependent modules.
+
+Do not reuse an existing database.
+
+If Google AI Studio displays an Enable Firebase card, configure the new project in its settings and request the user's approval. Continue automatically once approved.
+
+Do not claim that a Firebase project was created before the integration confirms it.
+
+If Google account permissions, billing, consent or project-creation restrictions prevent automatic completion, report the specific blocker and request only the necessary user action. Never silently substitute an existing project.
+
+## Configure Firebase services
+
+### A. Firebase Authentication
+
+Configure:
+- Google Sign-In.
+- Email and password.
+- Password reset.
+- Email verification.
+- Authentication state management.
+- Phone OTP where available and properly configured.
+
+If additional authentication providers require console configuration, automate all available configuration and clearly identify any remaining approval requirement.
+
+### B. Cloud Firestore
+
+Provision:
+- New database.
+- Appropriate collections.
+- Secure access rules.
+- Required indexes.
+- Database service layer.
+- Server-side data operations.
+- Role-based security.
+- Multi-tenant access restrictions.
+
+### C. Firebase Storage
+
+Use private storage where appropriate for:
+- Vehicle document uploads.
+- Organization logos.
+- Sticker assets.
+- Order-related files.
+
+Apply restricted storage access.
+
+### D. Backend
+
+Use Google AI Studio's supported server-side application environment and Firebase Admin SDK.
+
+Keep privileged operations on the server.
+
+Use secure secrets or environment configuration for:
+- Firebase Admin credentials.
+- Payment credentials.
+- WhatsApp API credentials.
+- SMS provider credentials.
+- Telephony credentials.
+- Email provider credentials.
+
+### E. Firebase configuration files
+
+Create and maintain:
+
+- `firebase.ts`
+- Firebase Admin initialization.
+- `firestore.rules`
+- `firestore.indexes.json`
+- Storage security rules where applicable.
+- Database service layer.
+- Authentication service.
+- Environment configuration.
+- README setup documentation.
+
+Review generated Firestore security rules carefully.
+
+Use default-deny access wherever possible.
+
+### F. Verify Firebase setup
+
+Test:
+- Project connection.
+- Google authentication.
+- User registration.
+- Firestore read.
+- Firestore write.
+- Database persistence.
+- User-specific access control.
+- Role-based restrictions.
+
+Display a Firebase setup status report.
+
+Important:
+The Firestore database location is permanent after provisioning. Ensure the selected location is correct before enabling the database.
+
+---
+
+# 5. TECHNOLOGY STACK
+
+Use:
+
+### Frontend
+- React.
+- TypeScript.
+- Modern component architecture.
+- Responsive CSS or Tailwind CSS.
+- React Router.
+- Lucide icons.
+- Form validation.
+- Reusable UI components.
+
+### Backend
+- Node.js server runtime.
+- REST API architecture.
+- Firebase Admin SDK.
+- Server-side validation.
+- Authentication middleware.
+- Business logic services.
+- Provider adapters.
+- Webhook handlers.
+- Background notification processing.
+
+### Database
+- Firebase Cloud Firestore.
+
+### Hosting
+- Google Cloud Run compatibility through Google AI Studio.
+
+### Development standards
+
+- Use strict TypeScript.
+- Maintain separate frontend and backend responsibilities.
+- Never expose API secrets in frontend code.
+- Avoid hardcoded business data.
+- Keep external providers modular.
+- Use proper error handling.
+- Avoid enormous components.
+- Avoid unnecessary dependencies.
+- Implement proper database indexes.
+- Keep the application maintainable.
+
+---
+
+# 6. APPLICATION MODULES AND USER ROLES
+
+Create five major user experiences.
+
+**1. Public Website:** Marketing, pricing, product information and sticker ordering.
+
+**2. Vehicle Owner Dashboard:** Vehicle registration, QR activation, alerts and messaging.
+
+**3. Visitor QR Experience:** No-login scanning and anonymous alerts.
+
+**4. Organization Dashboard:** Society, office, fleet and security management.
+
+**5. Super Admin Portal:** Entire platform administration.
+
+## User roles
+
+Platform Super Admin:
+- Complete platform administration.
+
+Organization Admin:
+- Society or business administration.
+
+Vehicle Owner:
+- Manages their vehicles and communication.
+
+Family Member:
+- Accesses explicitly shared vehicles and assigned permissions.
+
+Security Guard:
+- Uses approved organization-level security features.
+
+Verified Resident or Employee:
+- Uses permitted internal organization functionality.
+
+Public Visitor:
+- Scans an active QR and submits an alert without registration.
+
+All role permissions must be validated server-side.
+
+---
+
+# 7. PUBLIC MARKETING WEBSITE
+
+Create these pages:
+
+- Home.
+- How It Works.
+- Features.
+- Use Cases.
+- Pricing.
+- Buy Your QR.
+- FAQ.
+- Contact.
+- Login.
+- Register.
+- Privacy Policy.
+- Terms and Conditions.
+
+## Homepage hero
+
+Headline:
+
+"Let Anyone Reach You. Without Sharing Your Number."
+
+Subheading:
+
+"Your smarter way to stay connected with anyone who needs to contact you about your parked vehicle. One scan is all it takes."
+
+Buttons:
+- Get Your QR.
+- How It Works.
+
+Visual:
+A realistic car windshield with an attractive CarPing sticker.
+
+Use an actual generated QR code in all sticker previews.
+
+## How It Works
+
+Show four steps:
+
+01 — Register Your Vehicle
+
+Register an account and add your car or bike.
+
+02 — Get Your QR Sticker
+
+Receive a physical sticker with its secure activation PIN or download your digital QR.
+
+03 — Someone Scans Your QR
+
+Anyone can scan with their regular mobile camera.
+
+04 — Receive a Private Alert
+
+Get notified and respond without exposing personal contact details.
+
+## Features
+
+Create cards for:
+
+- Privacy-Protected Contact.
+- Secure Sticker Activation.
+- Anonymous Messaging.
+- Masked Calling.
+- Parking Alerts.
+- WhatsApp Notifications.
+- Emergency Contact.
+- Document Expiry Reminders.
+- Multiple Vehicles.
+- Family Vehicle Sharing.
+- Digital QR Tags.
+- Printable QR Stickers.
+- Society Management.
+- Fleet Management.
+- Bulk QR Generation.
+
+## Use Cases
+
+**Apartments and Housing Societies**
+
+Residents can notify vehicle owners of parking problems without sharing personal numbers.
+
+**Offices**
+
+Employees, visitors and security staff can contact vehicle owners through protected communication.
+
+**Public Parking**
+
+Report wrong parking, blocked entrances, open windows and headlights left on.
+
+**Fleet Management**
+
+Generate QR tags in bulk and manage many vehicles through one organization account.
+
+## Main Benefits section
+
+Use a full-width navy background.
+
+Heading:
+
+"Built for Privacy, Speed and Control."
+
+Benefits:
+- Private Communication.
+- Secure QR Activation.
+- Instant Alerts.
+- Easy to Use.
+- Parking and Emergency Ready.
+- Multiple Vehicle Management.
+
+## Sticker Preview
+
+Design an attractive sticker:
+
+Top:
+CARPING
+
+Centre heading:
+SCAN TO CONTACT VEHICLE OWNER
+
+Main centre:
+Actual dynamic QR code.
+
+Bottom:
+SCAN. ALERT. CONNECT.
+
+Use:
+- Yellow header.
+- White QR section.
+- Yellow footer.
+- Rounded corners.
+- High contrast.
+- Print-friendly layout.
+
+## Pricing
+
+Create configurable products:
+
+- Digital QR.
+- Physical Car Sticker.
+- Physical Bike Sticker.
+- Multi-Vehicle Pack.
+- Society Package.
+- Fleet Package.
+
+Pricing must be manageable through the admin portal.
+
+## FAQ
+
+Include:
+- How does CarPing work?
+- Why is an activation PIN supplied?
+- Can someone claim my sticker before I activate it?
+- Does a visitor need an app?
+- Is my phone number visible?
+- Can someone message me anonymously?
+- Can someone call me?
+- Can I disable calls?
+- Can I manage family vehicles?
+- Can societies use CarPing?
+- Can I download a digital QR?
+- Can I print my own replacement?
+- What if my sticker is lost?
+- What if I sell my vehicle?
+- Does QR scanning work offline?
+
+---
+
+# 8. USER REGISTRATION AND VEHICLE ONBOARDING
+
+Create an attractive multi-step registration experience.
+
+## Step 1: Account registration
+
+Fields:
+- Full Name.
+- Email.
+- Mobile Number.
+- Password.
+- Confirm Password.
+- Preferred Language.
+- Terms and Privacy Consent.
+
+Support Google Sign-In and configured authentication methods.
+
+## Step 2: Vehicle registration
+
+Fields:
+- Vehicle Type: Car / Bike / Scooter / Other.
+- Brand.
+- Model.
+- Registration Number.
+- Colour.
+- Description.
+- Parking Location (optional).
+- Society / Office (optional).
+- Parking Slot (optional).
+
+Keep private vehicle information hidden from public scanning.
+
+## Step 3: Communication preferences
+
+Fields:
+- Primary Mobile Number.
+- Alternate Number.
+- Email.
+- WhatsApp Number.
+
+Allow independent controls:
+
+- Receive in-app alerts.
+- Receive email.
+- Receive SMS.
+- Receive WhatsApp.
+- Allow anonymous messages.
+- Allow masked calls.
+- Enable emergency notifications.
+
+The owner must be able to turn off calls and still use the private alert and messaging features.
+
+## Step 4: QR selection
+
+Allow two options:
+
+**Digital QR:**
+Generate a digital QR tag available immediately after the required registration or purchase and activation steps.
+
+**Physical Sticker:**
+Order a physical QR sticker and receive a separate one-time activation PIN inside the packaging.
+
+---
+
+# 9. CRITICAL FEATURE — SECURE PHYSICAL QR ACTIVATION PIN
+
+This feature must be treated as a primary security mechanism.
+
+Every physical sticker must be associated with a separate secure activation PIN.
+
+The PIN must not be printed inside the QR code.
+
+It must be supplied separately in the product packaging, preferably inside a sealed or scratch-protected activation card.
+
+## Why this is required
+
+If somebody photographs an unused QR sticker, they should not be able to register the QR under their own account.
+
+Only the legitimate recipient with access to the separately supplied activation PIN and appropriate account/order verification should be able to activate it.
+
+## Physical sticker creation workflow
+
+When a physical QR sticker is generated:
+
+1. Generate a unique tag ID.
+2. Generate a cryptographically secure random public QR token.
+3. Generate a separate activation PIN.
+4. Associate the tag with a product order or organization inventory record.
+5. Store the QR token securely.
+6. Store only a secure hash of the activation PIN.
+7. Print the QR sticker.
+8. Generate a separate activation card for the packaging.
+9. Mark the tag as Pending Activation.
+10. Record fulfilment and shipment information.
+
+Suggested activation PIN:
+
+A randomly generated, sufficiently strong 12-character alphanumeric code.
+
+Use uppercase characters and exclude ambiguous characters such as O/0 and I/1 where appropriate.
+
+Do not use simple sequential PINs or predictable order numbers as activation credentials.
+
+## Activation PIN security
+
+- Never encode the activation PIN inside the QR code.
+- Never store the activation PIN in plaintext in the database.
+- Never expose the PIN in ordinary admin dashboard screens.
+- Never write PIN values to logs.
+- Use salted secure hashing or a suitable keyed hashing approach.
+- Apply strict activation attempt limits.
+- Add temporary lockout after repeated incorrect attempts.
+- Record all activation attempts.
+- Revoke the PIN immediately after successful activation.
+- Make the PIN single-use.
+- Prevent two accounts from activating the same tag.
+- Allow secure replacement of compromised activation credentials.
+
+The fulfilment and printing process must deliver the correct activation card to the correct sticker order.
+
+The system should not retain plaintext PINs after secure printing/fulfilment generation.
+
+## Physical activation workflow for customers
+
+Create a dedicated page:
+
+`/activate-tag`
+
+The owner must:
+
+1. Log in or create a verified account.
+2. Open Activate My Sticker.
+3. Scan the QR or enter the tag ID.
+4. Enter the separate activation PIN.
+5. Verify the associated order or ownership entitlement.
+6. Complete additional account verification where appropriate.
+7. Select an existing vehicle or register a new one.
+8. Confirm the vehicle assignment.
+9. Activate the tag.
+
+After successful activation:
+
+- Consume the PIN.
+- Change tag status to Active.
+- Associate the tag with the authenticated user and selected vehicle.
+- Save activation timestamp.
+- Show a confirmation screen.
+- Send an activation notification.
+
+Confirmation:
+
+"Your CarPing sticker is now active. Anyone scanning this sticker can contact you without seeing your mobile number."
+
+## Invalid activation scenarios
+
+Handle:
+
+- Incorrect PIN.
+- Already-used PIN.
+- Expired PIN.
+- Revoked PIN.
+- Wrong order association.
+- Already-activated tag.
+- Tag belonging to another account.
+- Repeated failed attempts.
+- Lost activation card.
+- Damaged sticker.
+
+Provide a secure recovery and replacement process.
+
+Do not allow admin staff or warehouse staff to casually view customer activation PINs.
+
+## Digital QR activation
+
+A digital QR should not require a physical PIN.
+
+Instead:
+
+- Require an authenticated account.
+- Verify the digital tag purchase or entitlement.
+- Assign the QR to the selected vehicle.
+- Activate it through the authenticated owner workflow.
+
+Keep physical and digital activation mechanisms distinct.
+
+---
+
+# 10. QR TAG LIFECYCLE
+
+Support these statuses:
+
+- Reserved.
+- Pending Activation.
+- Active.
+- Temporarily Disabled.
+- Lost.
+- Suspended.
+- Revoked.
+- Transferred.
+
+Owner actions:
+- Activate.
+- Deactivate.
+- Download.
+- Replace.
+- Report Lost.
+- Transfer.
+- View History.
+- Reprint.
+
+Admin actions:
+- Generate.
+- Bulk Generate.
+- Assign.
+- Reserve.
+- Suspend.
+- Revoke.
+- Replace.
+- View Inventory.
+- View Activation History.
+
+When a sticker is replaced, revoke or invalidate the previous QR when appropriate.
+
+Never allow old owner conversations or personal contact details to be transferred automatically during a vehicle ownership change.
+
+---
+
+# 11. DIGITAL AND PRINTABLE QR TAG SYSTEM
+
+Physical stickers must not be compulsory.
+
+A customer must be able to use CarPing even without waiting for physical delivery.
+
+## Digital QR functionality
+
+After registration and entitlement verification:
+
+- Generate a unique QR tag.
+- Show the QR in the owner dashboard.
+- Allow PNG download.
+- Allow PDF download.
+- Allow print-friendly download.
+- Allow the QR to be saved on a phone.
+- Allow printing on ordinary paper or a suitable sticker.
+- Allow access to the QR again from the dashboard.
+
+The digital QR must function exactly like a physical QR.
+
+## Print formats
+
+Provide:
+- High-resolution PNG.
+- SVG where supported.
+- Print-ready PDF.
+- Individual sticker.
+- Multiple-sticker sheet.
+- Car sticker layout.
+- Bike sticker layout.
+- Custom organization sticker.
+
+## Sticker configuration
+
+Allow administrators to configure:
+- Width.
+- Height.
+- Margins.
+- Background.
+- Accent colour.
+- Brand logo.
+- Header text.
+- Footer text.
+- QR size.
+
+Ensure:
+- Adequate quiet zone.
+- High contrast.
+- Correct proportions.
+- No QR cropping.
+- Real QR encoding.
+- Successful camera scanning.
+
+Allow the owner to download a replacement QR after authentication.
+
+Provide rate limits and audit records for replacement downloads.
+
+## Important security behaviour
+
+Possession of a digital QR image must not grant access to owner settings or vehicle details.
+
+If an image is copied, the visitor can only perform the public operations allowed by that active QR.
+
+The owner must be able to revoke the QR if it is misused.
+
+---
+
+# 12. ANONYMOUS VISITOR QR SCANNING EXPERIENCE
+
+Public route:
+
+`/scan/:publicToken`
+
+This must be the fastest and simplest CarPing interface.
+
+No visitor registration is required.
+
+## Step 1: Vehicle contact page
+
+Show:
+
+"Vehicle Contact"
+
+Car / Bike.
+
+Optional public vehicle description.
+
+Do not display:
+- Owner phone.
+- Owner email.
+- Flat number.
+- Private registration information.
+- Account identifiers.
+- Vehicle documents.
+
+## Step 2: Issue selection
+
+Create large selectable issue cards:
+
+1. Wrong Parking.
+2. Vehicle Blocking My Car.
+3. Gate / Driveway Blocked.
+4. Headlights Left On.
+5. Window Left Open.
+6. Vehicle Alarm.
+7. Possible Vehicle Damage.
+8. Parking Slot Issue.
+9. Emergency.
+10. Other.
+
+Allow administrators to customise these categories.
+
+## Step 3: Add details
+
+Fields:
+- Optional message.
+- Gate number.
+- Parking slot.
+- Location description.
+- Priority.
+
+Allow anonymous submissions.
+
+Do not require a name or telephone number for normal parking alerts.
+
+## Step 4: Communication actions
+
+Show actions based on owner permissions:
+
+- Send Private Alert.
+- Start Anonymous Conversation.
+- Request Masked Call.
+- WhatsApp Alert where properly configured.
+
+If calling is disabled, hide or disable that option and keep messaging available.
+
+If a provider is not configured, do not present its feature as active.
+
+## Step 5: Success confirmation
+
+Display:
+
+"Your CarPing alert has been submitted successfully."
+
+Show:
+- Reference ID.
+- Issue.
+- Submission time.
+- Conversation access option.
+- Actual notification processing status.
+
+Do not falsely claim that the owner has read or received an alert.
+
+---
+
+# 13. CRITICAL FEATURE — ANONYMOUS TWO-WAY MESSAGING
+
+This should be one of the main features of CarPing.
+
+**Do not make CarPing dependent on masked calling. Anonymous messaging must work as a core application feature even when no telephony provider is configured.**
+
+## Visitor experience
+
+When a visitor scans a QR:
+
+1. The visitor selects an issue.
+2. The visitor submits an anonymous alert.
+3. The system creates a secure conversation.
+4. The visitor receives a private conversation link.
+5. The owner receives a notification.
+6. The owner replies from their CarPing dashboard.
+7. The visitor opens the secure link and sees the reply.
+8. Both parties can exchange messages until the issue is resolved or the conversation expires.
+
+## Anonymity requirements
+
+Normal visitor messaging must not require:
+- Account creation.
+- Name.
+- Email.
+- Phone number.
+
+The vehicle owner must not see the visitor's personal number.
+
+The visitor must not see the owner's personal number.
+
+Display:
+
+"Your identity and mobile number are not shared with the vehicle owner."
+
+Be precise about privacy: the service may maintain limited technical metadata needed for security, abuse prevention and legal compliance. Do not promise absolute anonymity beyond the actual data-handling design.
+
+## Secure conversation links
+
+Generate cryptographically secure random conversation tokens.
+
+Requirements:
+- Store a secure hash of the access token.
+- Never use sequential conversation IDs as access credentials.
+- Use time-limited access.
+- Allow secure link renewal or extension where appropriate.
+- Rate-limit message submissions.
+- Prevent enumeration.
+- Revoke abusive conversations.
+- Protect message history.
+
+The visitor should be able to copy or save the secure conversation link.
+
+Avoid requiring a visitor account merely to reopen an existing conversation.
+
+## Messaging interface
+
+Create a modern mobile chat interface.
+
+Show:
+- Vehicle reference.
+- Issue category.
+- Message bubbles.
+- Sender label: Visitor / Vehicle Owner.
+- Timestamp.
+- Conversation status.
+- Resolution notification.
+
+Support simple text messages initially.
+
+Do not introduce file attachments into anonymous conversations unless a separate secure upload and malware-check workflow is implemented.
+
+## Suggested owner replies
+
+- Thank you. I am coming.
+- I will move my vehicle shortly.
+- Please share the parking slot or gate number.
+- I have resolved the issue.
+- I cannot reach the vehicle immediately.
+
+## Conversation statuses
+
+- New.
+- Active.
+- Waiting for Owner.
+- Waiting for Visitor.
+- Resolved.
+- Closed.
+- Expired.
+- Suspended.
+
+## Notifications
+
+Notify the owner of incoming messages through configured channels.
+
+Notify the visitor of replies through an available secure mechanism.
+
+Do not send private message content to external services unnecessarily.
+
+---
+
+# 14. MULTIPLE VEHICLES AND FAMILY ACCESS
+
+Every customer should be able to manage multiple vehicles under one CarPing account.
+
+**Do not force customers to create separate accounts for their car, bike and family vehicles.**
+
+## Supported vehicles
+
+- Cars.
+- Motorcycles.
+- Scooters.
+- Electric vehicles.
+- Commercial vehicles.
+- Other configurable vehicle types.
+
+## Multiple vehicle dashboard
+
+Show cards for every vehicle.
+
+Each card should include:
+- Vehicle type.
+- Brand.
+- Model.
+- Registration number (private).
+- QR status.
+- Alert count.
+- Last alert.
+- Document expiry status.
+
+Actions:
+- View.
+- Edit.
+- Activate QR.
+- Download QR.
+- Replace QR.
+- View Alerts.
+- Transfer.
+- Deactivate.
+
+## Family vehicle management
+
+Allow an account owner to add vehicles used by family members.
+
+Support optional household sharing.
+
+Example:
+
+One primary account may manage:
+- Own car.
+- Own bike.
+- Spouse's car.
+- Family scooter.
+- Another authorised household vehicle.
+
+Do not require a separate paid account for every vehicle unless a configurable plan specifically defines limits.
+
+## Household member invitations
+
+Allow the primary account holder to invite a family member using email or another supported verified invitation method.
+
+Permissions must be configurable.
+
+Roles:
+- Primary Owner.
+- Co-Manager.
+- Alert Viewer.
+- Alert Responder.
+
+Example permissions:
+- View assigned vehicles.
+- Read alerts.
+- Reply to alerts.
+- Update vehicle information.
+- Download QR.
+- Manage notification preferences.
+
+The primary owner retains control of vehicle ownership, sharing and removal.
+
+Do not allow invited users to access vehicles that were not shared with them.
+
+Log invitations, acceptance, permission changes and revocations.
+
+---
+
+# 15. HOUSING SOCIETY AND ORGANIZATION MANAGEMENT
+
+Create multi-tenant organization support.
+
+Organization types:
+- Housing Society.
+- Apartment Complex.
+- Office.
+- Parking Operator.
+- Fleet Company.
+
+## Organization roles
+
+Platform Super Admin.
+
+Organization Admin.
+
+Security Guard.
+
+Resident / Employee.
+
+Vehicle Owner.
+
+Each role has configurable permissions.
+
+## Society onboarding
+
+Allow an organization to:
+- Register society.
+- Add name and address.
+- Add blocks and towers.
+- Configure parking zones.
+- Add parking slots.
+- Import vehicles.
+- Invite residents.
+- Invite security personnel.
+- Assign QR tags.
+- Generate bulk QR stickers.
+- Manage sticker stock.
+- Track activation.
+
+## Society inventory management
+
+Create a proper QR inventory module.
+
+Track:
+- Total QR stock.
+- Reserved tags.
+- Printed tags.
+- Packaged tags.
+- Shipped tags.
+- Delivered tags.
+- Activated tags.
+- Unactivated tags.
+- Lost tags.
+- Replaced tags.
+- Revoked tags.
+
+Where physical activation PINs are used, maintain their secure one-time status and tag/order association.
+
+Never expose the raw PIN list to ordinary organization administrators.
+
+## Security guard portal
+
+Create a dedicated simplified security interface.
+
+Features:
+- Secure guard login.
+- Assigned society information.
+- Authorized vehicle directory.
+- Parking incident reporting.
+- Internal resident lookup based on approved permissions.
+- Emergency notification workflow.
+- Recent incident history.
+
+Security guards must not automatically receive unrestricted access to every resident's personal mobile number.
+
+All access to private resident information must be explicitly authorized and logged.
+
+## Organization privacy
+
+Public visitors must never see society-specific private data.
+
+Internal residents and security personnel can access only explicitly permitted information.
+
+Enforce organization-level isolation on every backend request.
+
+---
+
+# 16. OFFICE AND FLEET MANAGEMENT
+
+Create separate dashboards for offices and commercial fleets.
+
+## Office features
+
+- Employee vehicle registration.
+- Visitor parking reports.
+- Security alerts.
+- Restricted parking reports.
+- Employee QR inventory.
+- Office analytics.
+
+## Fleet features
+
+- Bulk vehicle upload.
+- CSV and Excel import.
+- Bulk QR generation.
+- Bulk physical sticker ordering.
+- Secure activation inventory.
+- Vehicle groups.
+- Fleet administrators.
+- Fleet employees.
+- Vehicle status.
+- Alert history.
+- QR replacement tracking.
+- Reports.
+
+Allow custom organization branding on printed stickers.
+
+Allow bulk assignment of vehicles and tags to authorized fleet users.
+
+---
+
+# 17. MASKED CALLING SYSTEM
+
+Create a provider-independent calling architecture.
+
+Service interface:
+
+`MaskedCallingProvider`
+
+Required operations:
+
+- Initiate Call.
+- Bridge Call.
+- Retrieve Status.
+- Process Provider Webhook.
+- Record Metadata.
+- Report Failure.
+
+Workflow:
+
+1. Visitor requests masked calling.
+2. Validate tag.
+3. Check owner permissions.
+4. Ask for visitor phone number.
+5. Obtain explicit consent.
+6. Initiate provider request.
+7. Bridge both parties through a supported masked number.
+8. Neither party sees the other's actual phone number.
+9. Update call status through verified provider webhooks.
+
+Admin settings:
+- Provider.
+- API credentials.
+- Relay number.
+- Call enablement.
+- Maximum call duration.
+- Usage limits.
+- Webhook status.
+
+Do not simulate successful calling.
+
+Do not expose the owner's telephone number through a normal telephone link.
+
+If a provider is unavailable, anonymous messaging must remain operational.
+
+---
+
+# 18. WHATSAPP, SMS AND EMAIL NOTIFICATIONS
+
+Build modular services:
+
+- EmailNotificationProvider.
+- WhatsAppNotificationProvider.
+- SMSNotificationProvider.
+- PushNotificationProvider.
+
+Notifications include:
+- Vehicle reference.
+- Issue.
+- Optional message.
+- Timestamp.
+- Secure dashboard link.
+
+Implement:
+- User preferences.
+- Delivery logs.
+- Retry.
+- Failure handling.
+- Duplicate prevention.
+- Provider callback verification.
+- Templates.
+
+WhatsApp must use a configured and compliant official WhatsApp Business integration.
+
+Do not expose personal WhatsApp numbers through visitor-facing links.
+
+Do not claim message privacy features that the selected service cannot actually provide.
+
+---
+
+# 19. EMERGENCY CONTACT SYSTEM
+
+Allow owners to register an emergency contact.
+
+Fields:
+- Name.
+- Phone.
+- Relationship.
+- Notification preference.
+- Consent.
+
+Emergency categories:
+- Accident.
+- Vehicle damage.
+- Emergency access blocked.
+- Immediate vehicle danger.
+- Other.
+
+When Emergency is selected, clearly explain:
+
+"For immediate threats to life, injury, fire or trapped persons, contact the appropriate emergency services or local security first. CarPing is an additional notification channel, not a replacement for emergency assistance."
+
+Implement owner-configured emergency alerts and abuse prevention.
+
+Protect all emergency contact details.
+
+---
+
+# 20. DOCUMENT EXPIRY REMINDERS
+
+Allow owners to manage:
+
+- Insurance.
+- PUC.
+- Permit.
+- Fitness Certificate.
+- Other documents.
+
+Fields:
+- Document type.
+- Name.
+- Expiry date.
+- Optional document file.
+- Reminder configuration.
+
+Default reminders:
+- 30 days.
+- 15 days.
+- 7 days.
+- 1 day.
+
+Allow custom reminders.
+
+Use scheduled backend processing where supported.
+
+Protect document files and all download operations.
+
+---
+
+# 21. OWNER DASHBOARD
+
+Sidebar:
+
+1. Overview.
+2. My Vehicles.
+3. My Family.
+4. QR Tags.
+5. Activate Sticker.
+6. Alerts.
+7. Messages.
+8. Emergency Contacts.
+9. Documents.
+10. Orders.
+11. Notifications.
+12. Settings.
+13. Support.
+14. Logout.
+
+Overview widgets:
+- Total Vehicles.
+- Active QR Tags.
+- Pending Activations.
+- Total Scans.
+- Total Alerts.
+- Unread Alerts.
+- Open Issues.
+- Resolved Issues.
+- Upcoming Expiries.
+
+Alert table:
+- Reference.
+- Vehicle.
+- Issue.
+- Date.
+- Priority.
+- Status.
+- View Action.
+
+All widgets and buttons must be functional and connected to real database records.
+
+---
+
+# 22. SUPER ADMIN DASHBOARD
+
+Create a separate administration portal.
+
+## Dashboard analytics
+
+- Users.
+- Vehicles.
+- QR Tags.
+- Pending Activations.
+- Active Tags.
+- Physical Sticker Orders.
+- Digital QR Orders.
+- Organizations.
+- QR Scans.
+- Alerts.
+- Resolved Alerts.
+- Notification Failures.
+- Revenue.
+
+## Modules
+
+User Management.
+
+Vehicle Management.
+
+QR Tag Management.
+
+Activation PIN Management.
+
+Physical Sticker Inventory.
+
+Bulk Printing.
+
+Order Management.
+
+Payment Management.
+
+Organization Management.
+
+Security Guard Management.
+
+Alert Management.
+
+Communication Provider Settings.
+
+Pricing Configuration.
+
+Coupon Management.
+
+Application Settings.
+
+Audit Logs.
+
+## Activation PIN administration
+
+The admin may:
+- View PIN status.
+- View associated tag and order.
+- Revoke compromised PINs.
+- Issue replacement activation credentials.
+- Review failed activation attempts.
+- Monitor suspicious activity.
+
+The admin must not be able to casually display stored activation PINs in plaintext.
+
+## Business controls
+
+Configure:
+- Plan limits.
+- Per-account vehicle limits.
+- Organization limits.
+- Sticker pricing.
+- Digital QR pricing.
+- Physical shipping fees.
+- Expiry and subscription policies where applicable.
+- Feature toggles.
+
+Do not hardcode pricing or entitlements.
+
+---
+
+# 23. E-COMMERCE AND PAYMENT MANAGEMENT
+
+Create product options:
+
+1. Digital QR.
+2. Physical Car Sticker.
+3. Physical Bike Sticker.
+4. Multiple Sticker Pack.
+5. Society Package.
+6. Fleet Package.
+
+Support:
+
+- Product details.
+- Product quantities.
+- QR inventory allocation.
+- Activation PIN generation.
+- Checkout.
+- Shipping address.
+- Payment.
+- Invoice.
+- Order status.
+- Replacement.
+- Refunds.
+
+Use Razorpay as the intended Indian payment integration.
+
+Implement:
+- Test mode.
+- Production mode.
+- Secure order creation.
+- Server-side signature verification.
+- Webhooks.
+- Duplicate webhook protection.
+- Payment reconciliation.
+- Refund records.
+
+Never mark an order paid based only on a frontend response.
+
+Digital QR products should become available according to verified payment and entitlement rules.
+
+Physical sticker products should trigger inventory reservation, printing, activation-card generation and fulfilment.
+
+Keep development checkout separate from production payment processing.
+
+---
+
+# 24. DATABASE ARCHITECTURE
+
+Use Firestore with logically separated collections.
+
+Recommended collections:
+
+### users
+- userId.
+- fullName.
+- email.
+- accountStatus.
+- preferredLanguage.
+- createdAt.
+
+### privateProfiles
+- userId.
+- encryptedPhone.
+- encryptedAlternatePhone.
+- preferences.
+- privacySettings.
+
+### households
+- householdId.
+- primaryOwnerId.
+- name.
+- createdAt.
+
+### householdMembers
+- membershipId.
+- householdId.
+- userId.
+- role.
+- permissions.
+- status.
+
+### organizations
+- organizationId.
+- name.
+- type.
+- address.
+- status.
+
+### organizationMembers
+- membershipId.
+- organizationId.
+- userId.
+- role.
+- permissions.
+
+### vehicles
+- vehicleId.
+- ownerId.
+- householdId.
+- organizationId.
+- vehicleType.
+- make.
+- model.
+- registrationNumber.
+- colour.
+- publicDisplaySettings.
+- status.
+
+### qrTags
+- tagId.
+- publicTokenHash.
+- vehicleId.
+- ownerId.
+- organizationId.
+- tagType.
+- status.
+- activatedAt.
+- createdAt.
+
+### tagActivationCredentials
+- credentialId.
+- tagId.
+- orderId.
+- activationPinHash.
+- status.
+- failedAttempts.
+- expiresAt.
+- usedAt.
+
+Never store raw activation PINs.
+
+### tagInventory
+- inventoryId.
+- organizationId.
+- tagId.
+- orderId.
+- fulfilmentStatus.
+- assignmentStatus.
+- shippingReference.
+
+### alerts
+- alertId.
+- tagId.
+- vehicleId.
+- ownerId.
+- organizationId.
+- issueCategory.
+- message.
+- parkingLocation.
+- urgency.
+- visitorReference.
+- status.
+- createdAt.
+- resolvedAt.
+
+### conversations
+- conversationId.
+- alertId.
+- ownerId.
+- visitorTokenHash.
+- status.
+- expiresAt.
+- createdAt.
+
+### messages
+- messageId.
+- conversationId.
+- senderType.
+- message.
+- deliveryStatus.
+- createdAt.
+
+### callRequests
+- callRequestId.
+- alertId.
+- provider.
+- providerCallId.
+- status.
+- duration.
+
+### notificationJobs
+- notificationId.
+- alertId.
+- channel.
+- recipientReference.
+- status.
+- attempts.
+- nextRetryAt.
+
+### notificationLogs
+- logId.
+- notificationId.
+- provider.
+- deliveryStatus.
+- providerReference.
+- createdAt.
+
+### emergencyContacts
+- contactId.
+- ownerId.
+- encryptedContactDetails.
+- preferences.
+
+### vehicleDocuments
+- documentId.
+- vehicleId.
+- documentType.
+- expiryDate.
+- reminderSettings.
+
+### orders
+- orderId.
+- userId.
+- organizationId.
+- items.
+- totalAmount.
+- paymentStatus.
+- fulfilmentStatus.
+- shippingDetails.
+
+### payments
+- paymentId.
+- orderId.
+- provider.
+- providerReference.
+- amount.
+- currency.
+- status.
+- verifiedAt.
+
+### supportTickets
+- ticketId.
+- userId.
+- subject.
+- message.
+- status.
+
+### auditLogs
+- auditId.
+- actorId.
+- action.
+- entityType.
+- entityId.
+- timestamp.
+
+### applicationSettings
+- settingsId.
+- branding.
+- pricing.
+- notificationConfig.
+- featureFlags.
+- retentionPolicies.
+
+Adapt this logical model for efficient Firestore queries and subcollections.
+
+Ensure parent documents exist before creating nested collections.
+
+Create required indexes.
+
+Do not allow public access to private collections.
+
+---
+
+# 25. SECURITY AND PRIVACY
+
+Security is a fundamental CarPing feature.
+
+Implement:
+
+1. Firebase Authentication.
+2. Secure server-side authorisation.
+3. Role-based access.
+4. Multi-tenant isolation.
+5. Firestore security rules.
+6. Storage access restrictions.
+7. Rate limits.
+8. Anti-spam.
+9. Bot protection.
+10. Secure QR tokens.
+11. Activation PIN protection.
+12. Token-hashed conversations.
+13. Signed provider webhooks.
+14. Secure payment verification.
+15. Input validation.
+16. XSS protection.
+17. Injection protection.
+18. CSRF protection where applicable.
+19. Audit logs.
+20. Data retention controls.
+
+Critical policies:
+
+- Never expose owner phone numbers publicly.
+- Never expose visitor numbers through normal messaging.
+- Never use owner contact numbers directly in QR URLs.
+- Never put activation PINs in QR data.
+- Never store activation PINs in plaintext.
+- Never let public users inspect private Firestore collections.
+- Never allow users to modify their own administrator permissions.
+- Never permit cross-organization access.
+- Never permit a family member to access an unshared vehicle.
+- Revoke old credentials during tag replacement.
+- Limit anonymous messaging abuse.
+- Use minimum necessary visitor metadata.
+- Protect private documents and emergency contacts.
+
+Create a secure initial Super Admin bootstrap mechanism.
+
+Do not create hardcoded default administrator passwords.
+
+---
+
+# 26. MULTILINGUAL SUPPORT
+
+Support:
+
+- English.
+- Hindi.
+- Marathi.
+
+Translate:
+- Public website.
+- Registration.
+- QR scanning.
+- Alert categories.
+- Messaging interface.
+- Dashboard.
+- Organization portal.
+- Notifications.
+- Help and support.
+
+Use translation dictionaries.
+
+Default language: English.
+
+Remember the user's preferred language.
+
+---
+
+# 27. ANALYTICS
+
+### Owner analytics
+
+- QR scans.
+- Alerts.
+- Issue categories.
+- Open and resolved alerts.
+- Response time.
+- Vehicle activity.
+
+### Organization analytics
+
+- Total vehicles.
+- Active QR Tags.
+- Pending sticker activation.
+- Parking incidents.
+- Repeated parking issues.
+- Resolution time.
+- Guard activity.
+- Inventory status.
+
+### Super Admin analytics
+
+- Total customers.
+- New registrations.
+- Active tags.
+- Pending activation.
+- QR scans.
+- Alerts.
+- Notification success/failure.
+- Physical orders.
+- Digital orders.
+- Revenue.
+- Organization growth.
+
+Use only real database records in production analytics.
+
+---
+
+# 28. APPLICATION ROUTES
+
+Public:
+
+- `/`
+- `/how-it-works`
+- `/features`
+- `/use-cases`
+- `/pricing`
+- `/order`
+- `/contact`
+- `/faq`
+- `/login`
+- `/register`
+- `/scan/:publicToken`
+- `/conversation/:secureToken`
+- `/activate-tag`
+- `/payment/success`
+- `/payment/failed`
+
+Owner:
+
+- `/dashboard`
+- `/dashboard/vehicles`
+- `/dashboard/vehicles/:vehicleId`
+- `/dashboard/family`
+- `/dashboard/tags`
+- `/dashboard/alerts`
+- `/dashboard/messages`
+- `/dashboard/documents`
+- `/dashboard/orders`
+- `/dashboard/settings`
+
+Organization:
+
+- `/organization/dashboard`
+- `/organization/vehicles`
+- `/organization/members`
+- `/organization/security`
+- `/organization/inventory`
+- `/organization/alerts`
+- `/organization/reports`
+- `/organization/settings`
+
+Admin:
+
+- `/admin`
+- `/admin/users`
+- `/admin/vehicles`
+- `/admin/tags`
+- `/admin/activation`
+- `/admin/inventory`
+- `/admin/alerts`
+- `/admin/organizations`
+- `/admin/orders`
+- `/admin/payments`
+- `/admin/communications`
+- `/admin/settings`
+- `/admin/audit-logs`
+
+Validate access on every protected route and backend endpoint.
+
+---
+
+# 29. DEVELOPMENT STRUCTURE
+
+Create a maintainable codebase.
+
+Frontend:
+
+src/
+- app/
+- components/
+- layouts/
+- pages/
+- features/
+  - authentication/
+  - vehicles/
+  - households/
+  - qr-tags/
+  - activation/
+  - inventory/
+  - scanning/
+  - alerts/
+  - messaging/
+  - calling/
+  - notifications/
+  - organizations/
+  - fleet/
+  - documents/
+  - orders/
+  - payments/
+  - administration/
+- hooks/
+- services/
+- contexts/
+- localisation/
+- types/
+- utils/
+- styles/
+
+Backend:
+
+server/
+- api/
+- middleware/
+- services/
+- providers/
+- repositories/
+- webhooks/
+- validators/
+- jobs/
+- configuration/
+
+Keep frontend, business logic, data access and provider integrations separate.
+
+---
+
+# 30. DEVELOPMENT AND PRODUCTION MODES
+
+### Development Mode
+
+- Sample vehicles.
+- Sample users.
+- Test QR tags.
+- Simulated provider delivery.
+- Test activation workflows.
+- Development-only mock payments.
+
+Mark every simulated operation clearly.
+
+### Integration-Ready Mode
+
+- Actual provider adapters.
+- Secure credentials.
+- Webhook endpoints.
+- Configuration forms.
+- Missing credential reporting.
+- No false success messages.
+
+### Production Mode
+
+- Real authentication.
+- Verified payments.
+- Genuine notification providers.
+- Actual masked calling only if configured.
+- Valid activation PINs.
+- Secure database access.
+- No development seed accounts.
+- No fabricated analytics.
+
+---
+
+# 31. CRITICAL EDGE CASE TESTING
+
+Test all of the following:
+
+1. Visitor scans an active QR.
+2. Visitor scans an inactive QR.
+3. Visitor scans a revoked QR.
+4. Someone photographs an unused sticker but does not have the activation PIN.
+5. Someone tries an incorrect activation PIN repeatedly.
+6. Someone tries to reuse a consumed PIN.
+7. The genuine customer activates the physical sticker successfully.
+8. Customer loses the activation card.
+9. Customer orders a replacement.
+10. Customer downloads the digital QR.
+11. Customer prints the QR independently.
+12. Customer manages multiple family vehicles.
+13. A family member accesses an authorised shared vehicle.
+14. A family member attempts to access an unshared vehicle.
+15. Visitor sends an anonymous alert.
+16. Visitor starts an anonymous conversation.
+17. Owner replies.
+18. Visitor reopens the secure conversation link.
+19. Visitor submits spam messages.
+20. Owner has disabled calling.
+21. Masked calling provider is unavailable.
+22. A society admin bulk-registers vehicles.
+23. A guard attempts to access restricted resident information.
+24. A fleet administrator imports vehicle records.
+25. A QR tag is replaced.
+26. A vehicle is sold.
+27. A notification provider fails.
+28. A payment webhook arrives multiple times.
+29. Browser closes after successful payment.
+30. Visitor tries to access another conversation.
+31. A user attempts to access another organization's data.
+32. Document expiry notifications become due.
+33. Public user attempts to access private documents.
+
+Every scenario must have a safe and understandable outcome.
+
+---
+
+# 32. IMPLEMENTATION PRIORITIES
+
+Build in these phases.
+
+## PHASE 1 — Foundation
+
+- CarPing branding.
+- Responsive public website.
+- NEW Firebase project.
+- Firestore.
+- Authentication.
+- Security rules.
+- Database structure.
+- User roles.
+- Admin bootstrap.
+
+## PHASE 2 — QR Product Core
+
+- Vehicle registration.
+- Multiple vehicles.
+- Digital QR generation.
+- Physical QR inventory.
+- Secure activation PIN generation.
+- Activation card workflow.
+- Tag activation page.
+- Tag lifecycle.
+- QR download.
+
+## PHASE 3 — Visitor Communication
+
+- Public scanner.
+- Issue selection.
+- Anonymous alert submission.
+- Secure conversations.
+- Anonymous two-way messaging.
+- Owner response.
+- Email notification.
+
+## PHASE 4 — Multi-Vehicle and Organization
+
+- Family sharing.
+- Society management.
+- Security guard portal.
+- Bulk QR inventory.
+- Fleet management.
+- Organization analytics.
+
+## PHASE 5 — Advanced Communication
+
+- Masked calling adapter.
+- WhatsApp.
+- SMS.
+- Emergency contact management.
+- Document reminders.
+
+## PHASE 6 — Commerce
+
+- Digital QR purchase.
+- Physical sticker purchase.
+- Activation PIN fulfilment.
+- Pricing.
+- Razorpay.
+- Invoices.
+- Shipping.
+- Replacement orders.
+
+## PHASE 7 — Quality and Production
+
+- Security tests.
+- Permission tests.
+- QR activation tests.
+- Mobile testing.
+- Notification failure handling.
+- Payment testing.
+- Performance review.
+- Deployment readiness.
+
+Do not remove major capabilities from the architecture just to simplify the initial release.
+
+Prioritise a working and usable MVP while retaining the complete architecture for future modules.
+
+---
+
+# 33. FINAL ACCEPTANCE CRITERIA
+
+The application must satisfy the following before claiming completion:
+
+### Firebase
+- New CarPing Firebase project created.
+- Correct project connected.
+- Firestore provisioned.
+- Authentication functional.
+- Database rules reviewed.
+- Indexes documented.
+- Real data persistence verified.
+
+### QR and activation
+- Unique QR generated.
+- Physical tag has a separate activation PIN.
+- PIN is never encoded in the QR.
+- PIN is not stored in plaintext.
+- Activation requires the correct PIN.
+- Activation PIN works only once.
+- Incorrect attempts are rate-limited.
+- Digital QR can be downloaded.
+- Physical sticker can be printed.
+- Revocation works.
+
+### Communication
+- Visitor scans without login.
+- Visitor submits anonymous alert.
+- Anonymous messaging works.
+- Owner can reply.
+- Visitor can revisit conversation.
+- Neither party sees the other's personal number.
+- Disabled masked calling does not break messaging.
+
+### Multiple vehicles
+- One account manages multiple vehicles.
+- Family vehicle sharing works.
+- Permissions are enforced.
+
+### Organizations
+- Society setup works.
+- Bulk QR inventory works.
+- Security roles work.
+- Fleet vehicle registration works.
+- Cross-organization access is blocked.
+
+### Commerce
+- Products are manageable.
+- Orders are stored.
+- Payments are verified.
+- Physical fulfilment can be tracked.
+- Activation PIN is associated with the correct sticker.
+
+### Quality
+- Responsive interface.
+- Working navigation.
+- No non-functional advertised buttons.
+- No critical runtime errors.
+- No unauthorized data exposure.
+
+---
+
+# 34. REQUIRED FINAL PROJECT REPORT
+
+Provide an honest completion report.
+
+## Application
+- Name: CarPing.
+- Brand identity.
+- Implemented modules.
+- Version.
+- User roles.
+
+## Firebase
+- New project created: Yes / No.
+- Project display name.
+- Project ID.
+- Database location.
+- Firestore status.
+- Authentication status.
+- Security rules status.
+- Index status.
+
+## QR Product
+- QR generation.
+- Physical activation PIN.
+- Activation workflow.
+- Digital download.
+- Printable PDF.
+- Bulk inventory.
+
+## Communication
+- Anonymous messaging.
+- Owner replies.
+- Email.
+- WhatsApp.
+- SMS.
+- Masked calling.
+
+## Business Modules
+- Family sharing.
+- Society management.
+- Fleet management.
+- Payments.
+- Orders.
+- Fulfilment.
+
+## Testing
+- Completed tests.
+- Failed tests.
+- Security issues.
+- Remaining work.
+
+## Production
+- Deployment readiness.
+- Required external credentials.
+- Outstanding configuration.
+- Actual published URL, only if deployed.
+
+Never claim an integration is complete when credentials, approval, deployment or provider testing are still missing.
+
+---
+
+# 35. FINAL PRODUCT PRINCIPLES
+
+CarPing must follow these principles throughout development:
+
+1. Privacy is more important than collecting unnecessary information.
+2. Visitors should not need an account.
+3. Owners should not need separate accounts for each vehicle.
+4. Physical QR activation must be protected by a separate one-time PIN.
+5. Anonymous two-way messaging must work independently of masked calling.
+6. Digital and printable QR tags must be fully supported.
+7. Society and fleet management must be part of the architecture.
+8. Family members must receive only authorised access.
+9. No phone number should be publicly exposed through QR scanning.
+10. No integration should pretend to work when it is not configured.
+11. All major actions should be connected to real backend functionality.
+12. Security rules and data permissions must be tested before launch.
+
+**CarPing should become a complete privacy-first vehicle communication platform, not simply another QR sticker product.**
+
+Build it with excellent usability, reliable technology, secure communication and a scalable business architecture.
+
+START IMPLEMENTATION NOW.

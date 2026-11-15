@@ -1,0 +1,724 @@
+import React, { useEffect, useState } from 'react';
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  doc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
+import { Users, PhoneCall, FileText, ShoppingBag, Settings, Trash2, Plus } from 'lucide-react';
+import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
+import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useLanguage } from '../../contexts/LanguageContext.tsx';
+import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
+import type {
+  EmergencyContact,
+  HouseholdMember,
+  LanguageCode,
+  OrderRecord,
+  Vehicle,
+  VehicleDocument,
+} from '../../types/index.ts';
+
+export function FamilyPage() {
+  const { firebaseUser } = useAuth();
+  const [members, setMembers] = useState<HouseholdMember[]>([]);
+  const [invitedToMe, setInvitedToMe] = useState<HouseholdMember[]>([]);
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<'co_manager' | 'alert_responder' | 'alert_viewer'>('alert_responder');
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const u1 = onSnapshot(
+      query(collection(db, 'householdMembers'), where('primaryOwnerId', '==', firebaseUser.uid)),
+      (snap) => setMembers(snap.docs.map((d) => d.data() as HouseholdMember)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'householdMembers')
+    );
+    const u2 = firebaseUser.email
+      ? onSnapshot(
+          query(collection(db, 'householdMembers'), where('memberEmail', '==', firebaseUser.email)),
+          (snap) => setInvitedToMe(snap.docs.map((d) => d.data() as HouseholdMember)),
+          (err) => handleFirestoreError(err, OperationType.LIST, 'householdMembers')
+        )
+      : () => {};
+    return () => {
+      u1();
+      u2();
+    };
+  }, [firebaseUser]);
+
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !email.trim()) return;
+    const householdId = `hh_${firebaseUser.uid.slice(0, 12)}`;
+    const membershipId = `${householdId}_${email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    await setDoc(doc(db, 'households', householdId), {
+      householdId,
+      primaryOwnerId: firebaseUser.uid,
+      name: `${firebaseUser.displayName || 'Family'} Household`,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'householdMembers', membershipId), {
+      membershipId,
+      householdId,
+      primaryOwnerId: firebaseUser.uid,
+      memberEmail: email.trim().toLowerCase(),
+      role,
+      permissions: {
+        viewVehicles: true,
+        readAlerts: true,
+        replyAlerts: role !== 'alert_viewer',
+        downloadQr: role === 'co_manager',
+        editVehicles: role === 'co_manager',
+      },
+      status: 'invited',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    setEmail('');
+  };
+
+  const acceptInvite = async (m: HouseholdMember) => {
+    if (!firebaseUser) return;
+    await updateDoc(doc(db, 'householdMembers', m.membershipId), {
+      userId: firebaseUser.uid,
+      status: 'active',
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  const revokeMember = async (membershipId: string) => {
+    await updateDoc(doc(db, 'householdMembers', membershipId), {
+      status: 'revoked',
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  return (
+    <DashboardLayout title="Family Vehicle Sharing" breadcrumb="Dashboard / My Family">
+      <div className="space-y-6">
+        <form
+          onSubmit={handleInvite}
+          className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4"
+        >
+          <div className="flex items-center gap-2">
+            <Users className="h-5 w-5 text-[#168B8B]" />
+            <h2 className="font-display text-base font-bold text-[#0B1D33]">
+              Invite Family Member
+            </h2>
+          </div>
+          <p className="text-xs text-[#64748B]">
+            Share access to your household cars, bikes, and scooters without sharing your login credentials.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <input
+              type="email"
+              required
+              placeholder="family.member@email.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="flex-1 min-w-[220px] rounded-xl border border-[#E2E8F0] px-3.5 py-2.5 text-sm"
+            />
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as typeof role)}
+              className="rounded-xl border border-[#E2E8F0] px-3.5 py-2.5 text-sm"
+            >
+              <option value="co_manager">Co-Manager (Full Vehicle & Alert Access)</option>
+              <option value="alert_responder">Alert Responder (View & Reply)</option>
+              <option value="alert_viewer">Alert Viewer (Read Only)</option>
+            </select>
+            <button
+              type="submit"
+              className="rounded-xl bg-[#FFC900] px-5 py-2.5 text-xs font-bold text-[#0B1D33]"
+            >
+              Send Invitation
+            </button>
+          </div>
+        </form>
+
+        {invitedToMe.length > 0 && (
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-3">
+            <h3 className="font-display text-sm font-bold text-[#0B1D33]">
+              Invitations Sent to You
+            </h3>
+            {invitedToMe.map((inv) => (
+              <div
+                key={inv.membershipId}
+                className="flex items-center justify-between rounded-xl border border-[#E2E8F0] p-3 text-sm"
+              >
+                <div>
+                  <p className="font-semibold">Role: {inv.role.replace(/_/g, ' ')}</p>
+                  <p className="text-xs text-[#64748B]">Status: {inv.status}</p>
+                </div>
+                {inv.status === 'invited' && (
+                  <button
+                    type="button"
+                    onClick={() => void acceptInvite(inv)}
+                    className="rounded-lg bg-[#0B1D33] px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    Accept Invite
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6">
+          <h3 className="font-display text-base font-bold text-[#0B1D33]">
+            Household Members ({members.length})
+          </h3>
+          {members.length === 0 ? (
+            <p className="mt-3 text-xs text-[#64748B]">No family members invited yet.</p>
+          ) : (
+            <div className="mt-4 divide-y divide-[#E2E8F0]">
+              {members.map((m) => (
+                <div key={m.membershipId} className="flex items-center justify-between py-3 text-sm">
+                  <div>
+                    <p className="font-semibold text-[#0B1D33]">{m.memberEmail}</p>
+                    <p className="text-xs text-[#64748B] capitalize">
+                      {m.role.replace(/_/g, ' ')} · {m.status}
+                    </p>
+                  </div>
+                  {m.status !== 'revoked' && (
+                    <button
+                      type="button"
+                      onClick={() => void revokeMember(m.membershipId)}
+                      className="text-xs font-semibold text-red-700 hover:underline"
+                    >
+                      Revoke Access
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function EmergencyContactsPage() {
+  const { firebaseUser } = useAuth();
+  const [contacts, setContacts] = useState<EmergencyContact[]>([]);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [relationship, setRelationship] = useState('');
+  const [consentGiven, setConsentGiven] = useState(false);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const unsub = onSnapshot(
+      query(collection(db, 'emergencyContacts'), where('ownerId', '==', firebaseUser.uid)),
+      (snap) => setContacts(snap.docs.map((d) => d.data() as EmergencyContact)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'emergencyContacts')
+    );
+    return () => unsub();
+  }, [firebaseUser]);
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !consentGiven) return;
+    const contactId = `emc_${Date.now().toString(36)}`;
+    await setDoc(doc(db, 'emergencyContacts', contactId), {
+      contactId,
+      ownerId: firebaseUser.uid,
+      name: name.trim(),
+      phone: phone.trim(),
+      relationship: relationship.trim(),
+      notifyOnEmergency: true,
+      consentGiven: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    setName('');
+    setPhone('');
+    setRelationship('');
+    setConsentGiven(false);
+  };
+
+  return (
+    <DashboardLayout title="Emergency Contacts" breadcrumb="Dashboard / Emergency Contacts">
+      <div className="space-y-6">
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950">
+          For immediate threats to life, injury, fire or trapped persons, always contact emergency services (112) or local security first. CarPing emergency escalation is an additional notification channel.
+        </div>
+
+        <form onSubmit={handleAdd} className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <PhoneCall className="h-5 w-5 text-[#168B8B]" />
+            <h2 className="font-display text-base font-bold text-[#0B1D33]">
+              Add Trusted Emergency Contact
+            </h2>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <input
+              type="text"
+              required
+              placeholder="Contact Name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+            <input
+              type="tel"
+              required
+              placeholder="+91 98XXXXXXXX"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+            <input
+              type="text"
+              required
+              placeholder="Relationship (e.g. Spouse)"
+              value={relationship}
+              onChange={(e) => setRelationship(e.target.value)}
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[#64748B]">
+            <input
+              type="checkbox"
+              required
+              checked={consentGiven}
+              onChange={(e) => setConsentGiven(e.target.checked)}
+            />
+            <span>I confirm I have consent to notify this person during vehicle emergency alerts.</span>
+          </label>
+          <button
+            type="submit"
+            className="rounded-xl bg-[#FFC900] px-5 py-2.5 text-xs font-bold text-[#0B1D33]"
+          >
+            Save Emergency Contact
+          </button>
+        </form>
+
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6">
+          <h3 className="font-display text-base font-bold text-[#0B1D33]">
+            Registered Emergency Contacts ({contacts.length})
+          </h3>
+          <div className="mt-4 divide-y divide-[#E2E8F0]">
+            {contacts.map((c) => (
+              <div key={c.contactId} className="flex items-center justify-between py-3 text-sm">
+                <div>
+                  <p className="font-semibold text-[#0B1D33]">
+                    {c.name} · <span className="text-xs text-[#64748B]">{c.relationship}</span>
+                  </p>
+                  <p className="font-mono-tabular text-xs text-[#64748B]">{c.phone}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void deleteDoc(doc(db, 'emergencyContacts', c.contactId))}
+                  className="text-red-600 p-2"
+                  aria-label="Remove contact"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+            {contacts.length === 0 && (
+              <p className="py-4 text-xs text-[#64748B]">No emergency contacts added yet.</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function DocumentsPage() {
+  const { firebaseUser } = useAuth();
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [documents, setDocuments] = useState<VehicleDocument[]>([]);
+  const [form, setForm] = useState({
+    vehicleId: '',
+    documentType: 'insurance' as VehicleDocument['documentType'],
+    name: '',
+    expiryDate: '',
+  });
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const u1 = onSnapshot(
+      query(collection(db, 'vehicles'), where('ownerId', '==', firebaseUser.uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Vehicle);
+        setVehicles(list);
+        if (list.length > 0 && !form.vehicleId) {
+          setForm((prev) => ({ ...prev, vehicleId: list[0].vehicleId }));
+        }
+      }
+    );
+    const u2 = onSnapshot(
+      query(collection(db, 'vehicleDocuments'), where('ownerId', '==', firebaseUser.uid)),
+      (snap) => setDocuments(snap.docs.map((d) => d.data() as VehicleDocument)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'vehicleDocuments')
+    );
+    return () => {
+      u1();
+      u2();
+    };
+  }, [firebaseUser]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !form.vehicleId) return;
+    const documentId = `doc_${Date.now().toString(36)}`;
+    await setDoc(doc(db, 'vehicleDocuments', documentId), {
+      documentId,
+      vehicleId: form.vehicleId,
+      ownerId: firebaseUser.uid,
+      documentType: form.documentType,
+      name: form.name.trim(),
+      expiryDate: form.expiryDate,
+      reminderDays: [30, 15, 7, 1],
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    setForm((prev) => ({ ...prev, name: '', expiryDate: '' }));
+  };
+
+  return (
+    <DashboardLayout title="Document Expiry Reminders" breadcrumb="Dashboard / Documents">
+      <div className="space-y-6">
+        <form onSubmit={handleSave} className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+          <div className="flex items-center gap-2">
+            <FileText className="h-5 w-5 text-[#168B8B]" />
+            <h2 className="font-display text-base font-bold text-[#0B1D33]">
+              Track Insurance, PUC, Permit & Fitness Certificate
+            </h2>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+            <select
+              required
+              value={form.vehicleId}
+              onChange={(e) => setForm({ ...form, vehicleId: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            >
+              {vehicles.map((v) => (
+                <option key={v.vehicleId} value={v.vehicleId}>
+                  {v.brand} {v.model} ({v.registrationNumber})
+                </option>
+              ))}
+            </select>
+            <select
+              value={form.documentType}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  documentType: e.target.value as VehicleDocument['documentType'],
+                })
+              }
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            >
+              <option value="insurance">Motor Insurance</option>
+              <option value="puc">PUC Certificate</option>
+              <option value="permit">Permit</option>
+              <option value="fitness">Fitness Certificate</option>
+              <option value="rc">Registration Certificate</option>
+            </select>
+            <input
+              type="text"
+              required
+              placeholder="Policy / Document Name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+            <input
+              type="date"
+              required
+              value={form.expiryDate}
+              onChange={(e) => setForm({ ...form, expiryDate: e.target.value })}
+              className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={!form.vehicleId}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFC900] px-5 py-2.5 text-xs font-bold text-[#0B1D33]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Save Reminder (30 / 15 / 7 / 1 Days)
+          </button>
+        </form>
+
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6">
+          <h3 className="font-display text-base font-bold text-[#0B1D33]">
+            Saved Vehicle Documents ({documents.length})
+          </h3>
+          <div className="mt-4 divide-y divide-[#E2E8F0]">
+            {documents.map((d) => {
+              const daysLeft = Math.ceil(
+                (new Date(d.expiryDate).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+              );
+              return (
+                <div key={d.documentId} className="flex items-center justify-between py-3 text-sm">
+                  <div>
+                    <p className="font-semibold text-[#0B1D33]">
+                      {d.name}{' '}
+                      <span className="text-xs uppercase text-[#64748B]">
+                        ({d.documentType})
+                      </span>
+                    </p>
+                    <p className="font-mono-tabular text-xs text-[#64748B]">
+                      Expires: {d.expiryDate} ·{' '}
+                      <strong className={daysLeft <= 15 ? 'text-red-600' : 'text-[#168B8B]'}>
+                        {daysLeft < 0 ? 'Expired' : `${daysLeft} days left`}
+                      </strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteDoc(doc(db, 'vehicleDocuments', d.documentId))}
+                    className="p-2 text-red-600"
+                    aria-label="Delete document"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              );
+            })}
+            {documents.length === 0 && (
+              <p className="py-4 text-xs text-[#64748B]">No vehicle documents added yet.</p>
+            )}
+          </div>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function OrdersPage() {
+  const { firebaseUser } = useAuth();
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const unsub = onSnapshot(
+      query(collection(db, 'orders'), where('userId', '==', firebaseUser.uid)),
+      (snap) => setOrders(snap.docs.map((d) => d.data() as OrderRecord)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+    );
+    return () => unsub();
+  }, [firebaseUser]);
+
+  return (
+    <DashboardLayout title="Orders & Invoices" breadcrumb="Dashboard / Orders">
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-6 py-4">
+          <div className="flex items-center gap-2">
+            <ShoppingBag className="h-4 w-4 text-[#168B8B]" />
+            <h2 className="font-display text-base font-bold text-[#0B1D33]">
+              My CarPing Orders
+            </h2>
+          </div>
+        </div>
+        {orders.length === 0 ? (
+          <div className="p-8 text-center text-sm text-[#64748B]">No orders placed yet.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-[#E2E8F0] bg-[#F5F7FA] text-xs font-semibold text-[#64748B]">
+                <tr>
+                  <th className="px-6 py-3">Invoice</th>
+                  <th className="px-6 py-3">Item</th>
+                  <th className="px-6 py-3">Amount (INR)</th>
+                  <th className="px-6 py-3">Payment</th>
+                  <th className="px-6 py-3">Fulfilment</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0]">
+                {orders.map((o) => (
+                  <tr key={o.orderId}>
+                    <td className="px-6 py-3.5 font-mono-tabular text-xs font-semibold">
+                      {o.invoiceNumber || o.orderId}
+                    </td>
+                    <td className="px-6 py-3.5 text-xs">
+                      {o.items.map((i) => `${i.name} × ${i.quantity}`).join(', ')}
+                    </td>
+                    <td className="px-6 py-3.5 font-mono-tabular text-xs font-bold">
+                      ₹{o.totalAmount.toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-6 py-3.5 text-xs capitalize">{o.paymentStatus}</td>
+                    <td className="px-6 py-3.5 text-xs capitalize">{o.fulfilmentStatus}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function SettingsPage() {
+  const { firebaseUser, profile, privateProfile } = useAuth();
+  const { language, setLanguage } = useLanguage();
+  const [phone, setPhone] = useState(privateProfile?.phone || '');
+  const [whatsappNumber, setWhatsappNumber] = useState(
+    privateProfile?.whatsappNumber || ''
+  );
+  const [prefs, setPrefs] = useState(
+    privateProfile?.preferences || {
+      inAppAlerts: true,
+      emailAlerts: true,
+      smsAlerts: false,
+      whatsappAlerts: false,
+    }
+  );
+  const [privacy, setPrivacy] = useState(
+    privateProfile?.privacySettings || {
+      allowAnonymousMessages: true,
+      allowMaskedCalls: false,
+      enableEmergencyNotifications: true,
+    }
+  );
+  const [savedMsg, setSavedMsg] = useState('');
+
+  useEffect(() => {
+    if (privateProfile) {
+      setPhone(privateProfile.phone || '');
+      setWhatsappNumber(privateProfile.whatsappNumber || '');
+      setPrefs(privateProfile.preferences);
+      setPrivacy(privateProfile.privacySettings);
+    }
+  }, [privateProfile]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser) return;
+    await updateDoc(doc(db, 'users', firebaseUser.uid), {
+      fullName: profile?.fullName || firebaseUser.displayName || 'CarPing User',
+      preferredLanguage: language,
+      updatedAt: serverTimestamp(),
+    });
+    await updateDoc(doc(db, 'privateProfiles', firebaseUser.uid), {
+      phone,
+      whatsappNumber,
+      preferences: prefs,
+      privacySettings: privacy,
+      updatedAt: serverTimestamp(),
+    });
+    setSavedMsg('Preferences saved securely.');
+    setTimeout(() => setSavedMsg(''), 3000);
+  };
+
+  return (
+    <DashboardLayout title="Privacy & Notification Settings" breadcrumb="Dashboard / Settings">
+      <form
+        onSubmit={handleSave}
+        className="max-w-2xl rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-6"
+      >
+        <div className="flex items-center gap-2">
+          <Settings className="h-5 w-5 text-[#168B8B]" />
+          <h2 className="font-display text-base font-bold text-[#0B1D33]">
+            Contact & Privacy Preferences
+          </h2>
+        </div>
+
+        {savedMsg && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+            {savedMsg}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-semibold">Primary Mobile (Private)</label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold">WhatsApp Number (Private)</label>
+            <input
+              type="tel"
+              value={whatsappNumber}
+              onChange={(e) => setWhatsappNumber(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold">Preferred Language</label>
+          <select
+            value={language}
+            onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+            className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+          >
+            <option value="en">English</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="mr">मराठी (Marathi)</option>
+          </select>
+        </div>
+
+        <div className="space-y-3 border-t border-[#E2E8F0] pt-4 text-sm">
+          <p className="font-display text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            Notification Channels
+          </p>
+          {[
+            { key: 'inAppAlerts', label: 'In-App Dashboard Alerts' },
+            { key: 'emailAlerts', label: 'Email Notifications' },
+            { key: 'whatsappAlerts', label: 'WhatsApp Notifications' },
+            { key: 'smsAlerts', label: 'SMS Notifications' },
+          ].map((item) => (
+            <label key={item.key} className="flex items-center justify-between">
+              <span>{item.label}</span>
+              <input
+                type="checkbox"
+                checked={prefs[item.key as keyof typeof prefs]}
+                onChange={(e) =>
+                  setPrefs({ ...prefs, [item.key]: e.target.checked })
+                }
+              />
+            </label>
+          ))}
+        </div>
+
+        <div className="space-y-3 border-t border-[#E2E8F0] pt-4 text-sm">
+          <p className="font-display text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            Visitor Permissions
+          </p>
+          {[
+            { key: 'allowAnonymousMessages', label: 'Allow Anonymous Visitor Messaging' },
+            { key: 'allowMaskedCalls', label: 'Allow Masked Calling (when provider configured)' },
+            { key: 'enableEmergencyNotifications', label: 'Enable Emergency Notifications' },
+          ].map((item) => (
+            <label key={item.key} className="flex items-center justify-between">
+              <span>{item.label}</span>
+              <input
+                type="checkbox"
+                checked={privacy[item.key as keyof typeof privacy]}
+                onChange={(e) =>
+                  setPrivacy({ ...privacy, [item.key]: e.target.checked })
+                }
+              />
+            </label>
+          ))}
+        </div>
+
+        <button
+          type="submit"
+          className="rounded-xl bg-[#FFC900] px-6 py-2.5 text-sm font-bold text-[#0B1D33]"
+        >
+          Save Preferences
+        </button>
+      </form>
+    </DashboardLayout>
+  );
+}

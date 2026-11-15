@@ -1,0 +1,452 @@
+{
+  "entities": {
+    "Admin": {
+      "title": "Admin",
+      "description": "Platform Super Admin registry entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "role", "createdAt"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Public/account summary for a CarPing user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "hi", "mr"] },
+        "role": { "type": "string", "enum": ["owner", "family_member", "security_guard", "org_admin", "super_admin"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "preferredLanguage", "role", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "PrivateProfile": {
+      "title": "PrivateProfile",
+      "description": "Strictly isolated PII and notification preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "alternatePhone": { "type": "string", "maxLength": 30 },
+        "whatsappNumber": { "type": "string", "maxLength": 30 },
+        "preferences": { "type": "object" },
+        "privacySettings": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "preferences", "privacySettings", "updatedAt"]
+    },
+    "Household": {
+      "title": "Household",
+      "description": "Family household group for sharing vehicle management",
+      "type": "object",
+      "properties": {
+        "householdId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "primaryOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["householdId", "primaryOwnerId", "name", "createdAt", "updatedAt"]
+    },
+    "HouseholdMember": {
+      "title": "HouseholdMember",
+      "description": "Invited family member with scoped permissions",
+      "type": "object",
+      "properties": {
+        "membershipId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "householdId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "primaryOwnerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "memberEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["primary_owner", "co_manager", "alert_viewer", "alert_responder"] },
+        "status": { "type": "string", "enum": ["invited", "active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["membershipId", "householdId", "primaryOwnerId", "memberEmail", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Housing society, office, parking operator, or fleet company",
+      "type": "object",
+      "properties": {
+        "organizationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "type": { "type": "string", "enum": ["housing_society", "apartment_complex", "office", "parking_operator", "fleet_company"] },
+        "address": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["organizationId", "ownerId", "name", "type", "status", "createdAt", "updatedAt"]
+    },
+    "OrganizationMember": {
+      "title": "OrganizationMember",
+      "description": "Organization member (admin, guard, resident, employee)",
+      "type": "object",
+      "properties": {
+        "membershipId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "role": { "type": "string", "enum": ["org_admin", "security_guard", "resident", "employee", "fleet_manager"] },
+        "status": { "type": "string", "enum": ["invited", "active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["membershipId", "organizationId", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Registered car, bike, scooter, EV, or commercial vehicle",
+      "type": "object",
+      "properties": {
+        "vehicleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "householdId": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "vehicleType": { "type": "string", "enum": ["car", "bike", "scooter", "ev", "commercial", "other"] },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "registrationNumber": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "colour": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 200 },
+        "parkingLocation": { "type": "string", "maxLength": 120 },
+        "parkingSlot": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "inactive", "sold"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vehicleId", "ownerId", "vehicleType", "brand", "model", "registrationNumber", "status", "createdAt", "updatedAt"]
+    },
+    "QrTag": {
+      "title": "QrTag",
+      "description": "Unique QR tag bound to a vehicle",
+      "type": "object",
+      "properties": {
+        "tagId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "publicTokenHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "vehicleId": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "tagType": { "type": "string", "enum": ["digital", "physical_car", "physical_bike", "fleet", "society"] },
+        "status": { "type": "string", "enum": ["reserved", "pending_activation", "active", "temporarily_disabled", "lost", "suspended", "revoked", "transferred"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tagId", "publicTokenHash", "tagType", "status", "createdAt", "updatedAt"]
+    },
+    "PublicTagIndex": {
+      "title": "PublicTagIndex",
+      "description": "Zero-PII public lookup document keyed by SHA-256 of publicToken",
+      "type": "object",
+      "properties": {
+        "publicTokenHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "tagId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vehicleType": { "type": "string", "maxLength": 40 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "model": { "type": "string", "maxLength": 80 },
+        "colour": { "type": "string", "maxLength": 40 },
+        "publicDescription": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["pending_activation", "active", "temporarily_disabled", "lost", "suspended", "revoked"] },
+        "allowAnonymousMessages": { "type": "boolean" },
+        "allowMaskedCalls": { "type": "boolean" },
+        "allowEmergency": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["publicTokenHash", "tagId", "status", "allowAnonymousMessages", "allowMaskedCalls", "allowEmergency", "updatedAt"]
+    },
+    "TagActivationCredential": {
+      "title": "TagActivationCredential",
+      "description": "Salted hashed single-use activation PIN record (never plaintext)",
+      "type": "object",
+      "properties": {
+        "tagId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "pinSalt": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "activationPinHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "used", "revoked", "expired"] },
+        "failedAttempts": { "type": "number" },
+        "usedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tagId", "pinSalt", "activationPinHash", "status", "failedAttempts", "createdAt", "updatedAt"]
+    },
+    "TagInventory": {
+      "title": "TagInventory",
+      "description": "Physical sticker manufacturing, shipping and inventory tracking",
+      "type": "object",
+      "properties": {
+        "inventoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tagId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "fulfilmentStatus": { "type": "string", "enum": ["reserved", "printed", "packaged", "shipped", "delivered"] },
+        "assignmentStatus": { "type": "string", "enum": ["unassigned", "assigned", "activated", "lost", "replaced", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inventoryId", "tagId", "fulfilmentStatus", "assignmentStatus", "createdAt", "updatedAt"]
+    },
+    "Alert": {
+      "title": "Alert",
+      "description": "Parking, damage, or emergency alert submitted via QR scan or security portal",
+      "type": "object",
+      "properties": {
+        "alertId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tagId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vehicleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "issueCategory": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "message": { "type": "string", "maxLength": 500 },
+        "urgency": { "type": "string", "enum": ["low", "medium", "high", "emergency"] },
+        "status": { "type": "string", "enum": ["new", "acknowledged", "in_progress", "resolved", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertId", "tagId", "vehicleId", "ownerId", "issueCategory", "urgency", "status", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Two-way anonymous conversation thread",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "alertId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visitorTokenHash": { "type": "string", "minLength": 32, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["new", "active", "waiting_for_owner", "waiting_for_visitor", "resolved", "closed", "expired", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "alertId", "ownerId", "visitorTokenHash", "status", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Single message inside an anonymous conversation",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderType": { "type": "string", "enum": ["visitor", "owner", "system"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "conversationId", "senderType", "message", "createdAt"]
+    },
+    "EmergencyContact": {
+      "title": "EmergencyContact",
+      "description": "Owner emergency contact details",
+      "type": "object",
+      "properties": {
+        "contactId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "relationship": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "consentGiven": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactId", "ownerId", "name", "phone", "relationship", "consentGiven", "createdAt", "updatedAt"]
+    },
+    "VehicleDocument": {
+      "title": "VehicleDocument",
+      "description": "Vehicle compliance document & expiry reminder",
+      "type": "object",
+      "properties": {
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vehicleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "documentType": { "type": "string", "enum": ["insurance", "puc", "permit", "fitness", "rc", "other"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "expiryDate": { "type": "string", "minLength": 8, "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentId", "vehicleId", "ownerId", "documentType", "name", "expiryDate", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "QR sticker or digital tag order",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "totalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed", "refunded"] },
+        "fulfilmentStatus": { "type": "string", "enum": ["pending", "processing", "ready", "shipped", "delivered", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "userId", "totalAmount", "currency", "paymentStatus", "fulfilmentStatus", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Verified payment record",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["razorpay", "dev_test"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "status": { "type": "string", "enum": ["created", "captured", "failed", "refunded"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["paymentId", "orderId", "userId", "provider", "amount", "currency", "status", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Support or contact inquiry",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved", "closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "email", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Security and operational audit record",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorId", "action", "entityType", "entityId", "timestamp"]
+    },
+    "ApplicationSettings": {
+      "title": "ApplicationSettings",
+      "description": "Platform pricing, products, and configuration",
+      "type": "object",
+      "properties": {
+        "settingsId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settingsId", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Super Admin user registry"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "CarPing user account summaries"
+    },
+    "/privateProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PrivateProfile" },
+      "description": "Isolated user PII and notification preferences"
+    },
+    "/households/{householdId}": {
+      "schema": { "$ref": "#/entities/Household" },
+      "description": "Family household containers"
+    },
+    "/householdMembers/{membershipId}": {
+      "schema": { "$ref": "#/entities/HouseholdMember" },
+      "description": "Family household memberships and permissions"
+    },
+    "/organizations/{organizationId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Housing societies, offices, and fleet organizations"
+    },
+    "/organizationMembers/{membershipId}": {
+      "schema": { "$ref": "#/entities/OrganizationMember" },
+      "description": "Organization role assignments"
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Registered customer and organization vehicles"
+    },
+    "/qrTags/{tagId}": {
+      "schema": { "$ref": "#/entities/QrTag" },
+      "description": "QR tag lifecycle documents"
+    },
+    "/publicTagIndex/{publicTokenHash}": {
+      "schema": { "$ref": "#/entities/PublicTagIndex" },
+      "description": "Zero-PII public lookup index by hashed QR token"
+    },
+    "/tagActivationCredentials/{tagId}": {
+      "schema": { "$ref": "#/entities/TagActivationCredential" },
+      "description": "Hashed single-use physical sticker activation PINs"
+    },
+    "/tagInventory/{inventoryId}": {
+      "schema": { "$ref": "#/entities/TagInventory" },
+      "description": "Physical QR sticker fulfilment and inventory"
+    },
+    "/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/Alert" },
+      "description": "Parking and emergency alerts"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Anonymous two-way conversations"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages inside an anonymous conversation"
+    },
+    "/publicConversations/{visitorTokenHash}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Token-gated anonymous visitor conversation access"
+    },
+    "/publicConversations/{visitorTokenHash}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages synced for anonymous visitor token"
+    },
+    "/emergencyContacts/{contactId}": {
+      "schema": { "$ref": "#/entities/EmergencyContact" },
+      "description": "Owner emergency contacts"
+    },
+    "/vehicleDocuments/{documentId}": {
+      "schema": { "$ref": "#/entities/VehicleDocument" },
+      "description": "Vehicle document expiry records"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "E-commerce orders for digital and physical QR tags"
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Payment verification records"
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Customer support and contact tickets"
+    },
+    "/auditLogs/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Security and operational audit logs"
+    },
+    "/applicationSettings/{settingsId}": {
+      "schema": { "$ref": "#/entities/ApplicationSettings" },
+      "description": "Platform pricing, products, and provider configuration"
+    }
+  }
+}
