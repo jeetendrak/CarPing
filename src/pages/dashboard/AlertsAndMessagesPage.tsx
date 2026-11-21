@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   collection,
@@ -154,7 +154,7 @@ export function AlertsPage() {
 
 export function MessagesPage() {
   const { firebaseUser } = useAuth();
-  const { markConversationRead } = useNotifications();
+  const { markConversationRead, setActiveConversationId } = useNotifications();
   const [searchParams] = useSearchParams();
   const targetConversationId = searchParams.get('conversationId');
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
@@ -162,6 +162,7 @@ export function MessagesPage() {
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -189,9 +190,19 @@ export function MessagesPage() {
   }, [firebaseUser, targetConversationId]);
 
   useEffect(() => {
-    if (!selected?.conversationId) return;
-    markConversationRead(selected.conversationId);
-  }, [selected?.conversationId, markConversationRead]);
+    const convId = selected?.conversationId || null;
+    setActiveConversationId(convId);
+    if (convId) {
+      markConversationRead(convId);
+    }
+    return () => {
+      setActiveConversationId(null);
+    };
+  }, [selected?.conversationId, markConversationRead, setActiveConversationId]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, selected?.conversationId]);
 
   useEffect(() => {
     if (!selected?.visitorTokenHash) {
@@ -354,6 +365,7 @@ export function MessagesPage() {
                     </div>
                   );
                 })}
+                <div ref={messagesEndRef} />
               </div>
 
               <div className="border-t border-[#E2E8F0] p-4 space-y-3">

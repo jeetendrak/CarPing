@@ -146,14 +146,67 @@ export async function listCollectionByPath(
 
   const headers: Record<string, string> = {};
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const url = `${getBaseUrl()}/${collectionPath}?pageSize=300&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
-  const res = await fetch(url, { headers });
+  const allDocs: Array<Record<string, unknown>> = [];
+  let pageToken = '';
+  for (let page = 0; page < 50; page++) {
+    const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const url = `${getBaseUrl()}/${collectionPath}?pageSize=300${tokenParam}&key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Firestore LIST ${collectionPath} failed (${res.status}): ${txt}`);
+    }
+    const json = (await res.json()) as {
+      documents?: FirestoreRestDocument[];
+      nextPageToken?: string;
+    };
+    for (const d of json.documents || []) {
+      allDocs.push(decodeRestDoc(d));
+    }
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  return allDocs;
+}
+
+export async function queryCollectionEqual(
+  collectionPath: string,
+  fieldPath: string,
+  value: string,
+  idToken?: string
+): Promise<Array<Record<string, unknown>>> {
+  const adminDb = getAdminDb();
+  if (adminDb) {
+    const snap = await adminDb.collection(collectionPath).where(fieldPath, '==', value).get();
+    return snap.docs.map((d) => d.data() as Record<string, unknown>);
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: collectionPath }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op: 'EQUAL',
+            value: { stringValue: value },
+          },
+        },
+        limit: 300,
+      },
+    }),
+  });
   if (!res.ok) {
     const txt = await res.text();
-    throw new Error(`Firestore LIST ${collectionPath} failed (${res.status}): ${txt}`);
+    throw new Error(`Firestore QUERY ${collectionPath} failed (${res.status}): ${txt}`);
   }
-  const json = (await res.json()) as { documents?: FirestoreRestDocument[] };
-  return (json.documents || []).map((d) => decodeRestDoc(d));
+  const rows = (await res.json()) as Array<{ document?: FirestoreRestDocument }>;
+  return rows.filter((r) => Boolean(r.document)).map((r) => decodeRestDoc(r.document!));
 }
 
 export async function deleteDocByPath(
@@ -181,50 +234,56 @@ export async function commitWrites(
   writes: CommitWrite[],
   idToken?: string
 ): Promise<void> {
+  if (writes.length === 0) return;
+  const CHUNK_SIZE = 400;
   const adminDb = getAdminDb();
-  if (adminDb) {
-    const batch = adminDb.batch();
-    for (const w of writes) {
-      const ref = adminDb.doc(w.docPath);
-      const payload = toAdminPayload(w.data);
-      if (w.mergeFields && w.mergeFields.length > 0) {
-        batch.set(ref, payload, { mergeFields: w.mergeFields });
-      } else {
-        batch.set(ref, payload);
+
+  for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
+    const chunk = writes.slice(i, i + CHUNK_SIZE);
+    if (adminDb) {
+      const batch = adminDb.batch();
+      for (const w of chunk) {
+        const ref = adminDb.doc(w.docPath);
+        const payload = toAdminPayload(w.data);
+        if (w.mergeFields && w.mergeFields.length > 0) {
+          batch.set(ref, payload, { mergeFields: w.mergeFields });
+        } else {
+          batch.set(ref, payload);
+        }
       }
+      await batch.commit();
+      continue;
     }
-    await batch.commit();
-    return;
-  }
 
-  const docRoot = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
-  const restWrites = writes.map((w) => {
-    const { fields, fieldTransforms } = encodeDocFieldsAndTransforms(w.data);
-    const writeObj: Record<string, unknown> = {
-      update: {
-        name: `${docRoot}/${w.docPath}`,
-        fields,
-      },
-    };
-    if (w.mergeFields && w.mergeFields.length > 0) {
-      writeObj.updateMask = { fieldPaths: w.mergeFields };
-    }
-    if (fieldTransforms.length > 0) {
-      writeObj.updateTransforms = fieldTransforms;
-    }
-    return writeObj;
-  });
+    const docRoot = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+    const restWrites = chunk.map((w) => {
+      const { fields, fieldTransforms } = encodeDocFieldsAndTransforms(w.data);
+      const writeObj: Record<string, unknown> = {
+        update: {
+          name: `${docRoot}/${w.docPath}`,
+          fields,
+        },
+      };
+      if (w.mergeFields && w.mergeFields.length > 0) {
+        writeObj.updateMask = { fieldPaths: w.mergeFields };
+      }
+      if (fieldTransforms.length > 0) {
+        writeObj.updateTransforms = fieldTransforms;
+      }
+      return writeObj;
+    });
 
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents:commit?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ writes: restWrites }),
-  });
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`Firestore COMMIT failed (${res.status}): ${txt}`);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents:commit?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ writes: restWrites }),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Firestore COMMIT failed (${res.status}): ${txt}`);
+    }
   }
 }

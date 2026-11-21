@@ -19,11 +19,13 @@ import {
   ExternalLink,
   X,
   AlertTriangle,
+  Building2,
 } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { auth, db } from '../../services/firebase.ts';
 import { QrSticker } from '../../components/QrSticker.tsx';
+import { SocietyDirectoryManager } from '../../components/SocietyDirectoryManager.tsx';
 import {
   bulkGeneratePhysicalTagsDirect,
   deleteUserDirect,
@@ -54,7 +56,7 @@ interface HealthReport {
   providers: Record<string, unknown>;
 }
 
-type AdminTab = 'tags' | 'users' | 'system';
+type AdminTab = 'tags' | 'users' | 'societies' | 'system';
 
 export function AdminPortalPage() {
   const { firebaseUser, isAdmin, isSuperAdmin, getIdToken } = useAuth();
@@ -68,6 +70,8 @@ export function AdminPortalPage() {
     alerts: 0,
     orders: 0,
     orgs: 0,
+    societies: 0,
+    pendingSocietyRequests: 0,
   });
   const [auditLogs, setAuditLogs] = useState<Array<Record<string, unknown>>>([]);
   const [credentials, setCredentials] = useState<Array<Record<string, unknown>>>([]);
@@ -160,6 +164,13 @@ export function AdminPortalPage() {
       onSnapshot(collection(db, 'organizations'), (s) =>
         setCounts((c) => ({ ...c, orgs: s.size }))
       ),
+      onSnapshot(collection(db, 'societies'), (s) =>
+        setCounts((c) => ({ ...c, societies: s.size }))
+      ),
+      onSnapshot(collection(db, 'societyRequests'), (s) => {
+        const pending = s.docs.filter((d) => d.data().status === 'pending').length;
+        setCounts((c) => ({ ...c, pendingSocietyRequests: pending }));
+      }),
       onSnapshot(query(collection(db, 'auditLogs'), limit(20)), (s) =>
         setAuditLogs(s.docs.map((d) => d.data()))
       ),
@@ -519,6 +530,23 @@ export function AdminPortalPage() {
           >
             <Users className="h-4 w-4" />
             User Management
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('societies')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeTab === 'societies'
+                ? 'bg-[#0B1D33] text-white'
+                : 'border border-[#E2E8F0] bg-white text-[#0B1D33] hover:bg-slate-50'
+            }`}
+          >
+            <Building2 className="h-4 w-4" />
+            Societies Directory &amp; Uploads
+            {counts.pendingSocietyRequests > 0 && (
+              <span className="rounded-md bg-[#FFC900] px-1.5 py-0.5 text-[10px] font-extrabold text-[#0B1D33]">
+                {counts.pendingSocietyRequests}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1045,6 +1073,9 @@ export function AdminPortalPage() {
             </div>
           </div>
         )}
+
+        {/* TAB 3B: Societies Directory, .xls/.xlsx/.csv Bulk Upload & Requests */}
+        {activeTab === 'societies' && <SocietyDirectoryManager />}
       </div>
 
       {/* Add User Modal */}

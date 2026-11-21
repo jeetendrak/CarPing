@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   collection,
   query,
@@ -10,19 +10,46 @@ import {
   updateDoc,
   serverTimestamp,
 } from 'firebase/firestore';
-import { Car, Plus, QrCode, PhoneOff, PhoneCall } from 'lucide-react';
+import {
+  Car,
+  Plus,
+  QrCode,
+  PhoneOff,
+  PhoneCall,
+  Trash2,
+  CreditCard,
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  ExternalLink,
+} from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
-import { createDigitalTagDirect, isJsonResponse } from '../../services/tagFallback.ts';
-import type { Vehicle, VehicleType } from '../../types/index.ts';
+import {
+  computeDigitalEntitlement,
+  createDigitalTagDirect,
+  deleteVehicleDirect,
+  formatTimestampDisplay,
+  isJsonResponse,
+  toEpochMillis,
+} from '../../services/tagFallback.ts';
+import { payForDigitalQrTag } from '../../services/digitalQrPayment.ts';
+import type { OrderRecord, QrTag, Vehicle, VehicleType } from '../../types/index.ts';
 
 export function VehiclesPage() {
-  const { firebaseUser, getIdToken } = useAuth();
-  const navigate = useNavigate();
+  const { firebaseUser, profile, getIdToken } = useAuth();
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [tags, setTags] = useState<QrTag[]>([]);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [generateQrOnCreate, setGenerateQrOnCreate] = useState(false);
+  const [savingVehicle, setSavingVehicle] = useState(false);
   const [busyId, setBusyId] = useState('');
+  const [payingTagId, setPayingTagId] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   const [form, setForm] = useState({
@@ -39,40 +66,137 @@ export function VehiclesPage() {
 
   useEffect(() => {
     if (!firebaseUser) return;
-    const unsub = onSnapshot(
+    const u1 = onSnapshot(
       query(collection(db, 'vehicles'), where('ownerId', '==', firebaseUser.uid)),
-      (snap) => setVehicles(snap.docs.map((d) => d.data() as Vehicle)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as Vehicle);
+        list.sort((a, b) => toEpochMillis(b.createdAt) - toEpochMillis(a.createdAt));
+        setVehicles(list);
+      },
       (err) => handleFirestoreError(err, OperationType.LIST, 'vehicles')
     );
-    return () => unsub();
+    const u2 = onSnapshot(
+      query(collection(db, 'qrTags'), where('ownerId', '==', firebaseUser.uid)),
+      (snap) => setTags(snap.docs.map((d) => d.data() as QrTag)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'qrTags')
+    );
+    const u3 = onSnapshot(
+      query(collection(db, 'orders'), where('userId', '==', firebaseUser.uid)),
+      (snap) => setOrders(snap.docs.map((d) => d.data() as OrderRecord)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'orders')
+    );
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
   }, [firebaseUser]);
+
+  const entitlement = useMemo(
+    () => computeDigitalEntitlement(tags, orders),
+    [tags, orders]
+  );
+
+  const blockingUnpaidTag =
+    entitlement.unpaidDigitalTags.length > 0 &&
+    !entitlement.availablePaidOrderId &&
+    !entitlement.unassignedPaidTag
+      ? entitlement.unpaidDigitalTags[0]
+      : null;
+
+  const hasPaidCredit = Boolean(
+    entitlement.availablePaidOrderId || entitlement.unassignedPaidTag
+  );
+
+  const generateDigitalForVehicle = async (vehicle: Vehicle) => {
+    if (!firebaseUser) return null;
+    const idToken = await getIdToken();
+    if (!idToken) throw new Error('Please sign in again.');
+
+    const res = await fetch('/api/tags/generate-digital', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ vehicleId: vehicle.vehicleId }),
+    });
+
+    if (isJsonResponse(res)) {
+      const data = (await res.json()) as {
+        error?: string;
+        tagId?: string;
+        status?: string;
+        paymentStatus?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Could not generate Digital QR');
+      return {
+        tagId: data.tagId || '',
+        status: data.status || 'temporarily_disabled',
+        paymentStatus: data.paymentStatus || 'pending',
+      };
+    }
+
+    const direct = await createDigitalTagDirect(firebaseUser.uid, vehicle);
+    return {
+      tagId: direct.tagId,
+      status: direct.status,
+      paymentStatus: direct.paymentStatus,
+    };
+  };
 
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser) return;
     setError('');
+    setNotice('');
+    setSavingVehicle(true);
     const vehicleId = `veh_${Date.now().toString(36)}`;
+    const cleanVehicle: Vehicle = {
+      vehicleId,
+      ownerId: firebaseUser.uid,
+      vehicleType: form.vehicleType,
+      brand: form.brand.trim(),
+      model: form.model.trim(),
+      registrationNumber: form.registrationNumber.trim().toUpperCase(),
+      colour: form.colour.trim(),
+      description: form.description.trim(),
+      parkingLocation: form.parkingLocation.trim(),
+      parkingSlot: form.parkingSlot.trim(),
+      publicDisplaySettings: {
+        allowAnonymousMessages: true,
+        allowMaskedCalls: form.allowMaskedCalls,
+        allowEmergency: true,
+      },
+      status: 'active',
+    };
+
     try {
       await setDoc(doc(db, 'vehicles', vehicleId), {
-        vehicleId,
-        ownerId: firebaseUser.uid,
-        vehicleType: form.vehicleType,
-        brand: form.brand.trim(),
-        model: form.model.trim(),
-        registrationNumber: form.registrationNumber.trim().toUpperCase(),
-        colour: form.colour.trim(),
-        description: form.description.trim(),
-        parkingLocation: form.parkingLocation.trim(),
-        parkingSlot: form.parkingSlot.trim(),
-        publicDisplaySettings: {
-          allowAnonymousMessages: true,
-          allowMaskedCalls: form.allowMaskedCalls,
-          allowEmergency: true,
-        },
-        status: 'active',
+        ...cleanVehicle,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      let qrMessage = '';
+      if (generateQrOnCreate && !blockingUnpaidTag) {
+        try {
+          const qrRes = await generateDigitalForVehicle(cleanVehicle);
+          if (qrRes) {
+            qrMessage =
+              qrRes.paymentStatus === 'paid' && qrRes.status === 'active'
+                ? ` Digital QR (${qrRes.tagId}) is Active using your paid plan.`
+                : ` Digital QR (${qrRes.tagId}) was generated in Disabled state — complete ₹149 payment to activate scanning.`;
+          }
+        } catch (qrErr) {
+          setError(
+            `Vehicle saved, but Digital QR was not created: ${
+              qrErr instanceof Error ? qrErr.message : 'Error'
+            }`
+          );
+        }
+      }
+
       setForm({
         vehicleType: 'car',
         brand: '',
@@ -84,9 +208,15 @@ export function VehiclesPage() {
         parkingSlot: '',
         allowMaskedCalls: false,
       });
+      setGenerateQrOnCreate(false);
       setShowForm(false);
+      setNotice(
+        `Added ${cleanVehicle.brand} ${cleanVehicle.model} (${cleanVehicle.registrationNumber}).${qrMessage}`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save vehicle');
+    } finally {
+      setSavingVehicle(false);
     }
   };
 
@@ -94,31 +224,42 @@ export function VehiclesPage() {
     if (!firebaseUser) return;
     setBusyId(vehicle.vehicleId);
     setError('');
+    setNotice('');
     try {
-      const idToken = await getIdToken();
-      if (!idToken) throw new Error('Please sign in again.');
-      const res = await fetch('/api/tags/generate-digital', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ vehicleId: vehicle.vehicleId }),
-      });
-      if (isJsonResponse(res)) {
-        const data = (await res.json()) as { error?: string };
-        if (!res.ok) throw new Error(data.error || 'Could not generate QR');
-        navigate('/dashboard/tags');
-        return;
+      const qrRes = await generateDigitalForVehicle(vehicle);
+      if (qrRes) {
+        setNotice(
+          qrRes.paymentStatus === 'paid' && qrRes.status === 'active'
+            ? `Digital QR (${qrRes.tagId}) for ${vehicle.brand} ${vehicle.model} is Active and ready to scan.`
+            : `Digital QR (${qrRes.tagId}) generated for ${vehicle.brand} ${vehicle.model}, but remains Inactive/Disabled until ₹149 payment is confirmed.`
+        );
       }
-
-      // Static host fallback
-      await createDigitalTagDirect(firebaseUser.uid, vehicle);
-      navigate('/dashboard/tags');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'QR generation failed');
     } finally {
       setBusyId('');
+    }
+  };
+
+  const handlePayAndActivateTag = async (tag: QrTag) => {
+    if (!firebaseUser) return;
+    setPayingTagId(tag.tagId);
+    setError('');
+    setNotice('');
+    try {
+      const res = await payForDigitalQrTag({
+        tagId: tag.tagId,
+        getIdToken,
+        userEmail: firebaseUser.email,
+        userName: profile?.fullName || firebaseUser.displayName,
+      });
+      setNotice(
+        `Payment confirmed (Invoice ${res.invoiceNumber})! Digital QR ${tag.tagId} is now Active and scannable.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Payment failed');
+    } finally {
+      setPayingTagId('');
     }
   };
 
@@ -138,12 +279,55 @@ export function VehiclesPage() {
     }
   };
 
+  const handleDeleteVehicle = async (vehicle: Vehicle) => {
+    if (!firebaseUser) return;
+    setDeletingId(vehicle.vehicleId);
+    setError('');
+    setNotice('');
+    try {
+      const idToken = await getIdToken();
+      if (idToken) {
+        const res = await fetch(`/api/vehicles/${encodeURIComponent(vehicle.vehicleId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (isJsonResponse(res)) {
+          const data = (await res.json()) as {
+            error?: string;
+            revokedTags?: number;
+            deletedTags?: number;
+          };
+          if (!res.ok) throw new Error(data.error || 'Failed to delete vehicle');
+          setConfirmDeleteId(null);
+          const extra =
+            data.revokedTags && data.revokedTags > 0
+              ? ` (${data.revokedTags} linked QR tag(s) were automatically revoked)`
+              : '';
+          setNotice(`Deleted ${vehicle.brand} ${vehicle.model}${extra}.`);
+          return;
+        }
+      }
+
+      const result = await deleteVehicleDirect(firebaseUser.uid, vehicle.vehicleId);
+      setConfirmDeleteId(null);
+      const extra =
+        result.revokedTags > 0
+          ? ` (${result.revokedTags} linked QR tag(s) were automatically revoked)`
+          : '';
+      setNotice(`Deleted ${vehicle.brand} ${vehicle.model}${extra}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete vehicle');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <DashboardLayout title="My Vehicles" breadcrumb="Dashboard / My Vehicles">
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <p className="text-sm text-[#64748B]">
-            Manage multiple cars, bikes, scooters, and family vehicles under one account.
+            Add your vehicles and link one Digital QR tag per vehicle. Digital QR activation requires confirmed payment.
           </p>
           <button
             type="button"
@@ -154,6 +338,37 @@ export function VehiclesPage() {
             {showForm ? 'Close Form' : 'Add Vehicle'}
           </button>
         </div>
+
+        {blockingUnpaidTag && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div>
+                <p className="font-bold">
+                  Unpaid Digital QR Tag Pending Payment ({blockingUnpaidTag.tagId})
+                </p>
+                <p className="mt-0.5 text-amber-900">
+                  Your Digital QR is currently disabled and cannot be scanned. Complete the ₹149 payment to activate it before generating another Digital QR.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={payingTagId === blockingUnpaidTag.tagId}
+              onClick={() => void handlePayAndActivateTag(blockingUnpaidTag)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1D33] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#07182B] disabled:opacity-60"
+            >
+              <CreditCard className="h-3.5 w-3.5 text-[#FFC900]" />
+              {payingTagId === blockingUnpaidTag.tagId ? 'Processing...' : 'Pay ₹149 & Activate'}
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-900">
+            {notice}
+          </div>
+        )}
 
         {error && (
           <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
@@ -258,6 +473,31 @@ export function VehiclesPage() {
                 className="rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
               />
             </div>
+
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F5F7FA] p-4">
+              <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={Boolean(blockingUnpaidTag)}
+                  checked={generateQrOnCreate && !blockingUnpaidTag}
+                  onChange={(e) => setGenerateQrOnCreate(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#CBD5E1]"
+                />
+                <div className="text-xs">
+                  <span className="font-bold text-[#0B1D33]">
+                    Generate Digital QR tag for this vehicle
+                  </span>
+                  <p className="mt-0.5 text-[#64748B]">
+                    {blockingUnpaidTag
+                      ? `Disabled until your pending Digital QR (${blockingUnpaidTag.tagId}) payment is completed.`
+                      : hasPaidCredit
+                        ? 'Your existing paid Digital QR credit will activate this QR immediately.'
+                        : 'Creates 1 Digital QR tag for this vehicle in disabled state until ₹149 payment is confirmed.'}
+                  </p>
+                </div>
+              </label>
+            </div>
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -268,9 +508,10 @@ export function VehiclesPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[#0B1D33] px-5 py-2 text-xs font-bold text-white"
+                disabled={savingVehicle}
+                className="rounded-xl bg-[#0B1D33] px-5 py-2 text-xs font-bold text-white disabled:opacity-60"
               >
-                Save Vehicle
+                {savingVehicle ? 'Saving...' : 'Save Vehicle'}
               </button>
             </div>
           </form>
@@ -290,6 +531,13 @@ export function VehiclesPage() {
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
             {vehicles.map((v) => {
               const callsOn = v.publicDisplaySettings?.allowMaskedCalls === true;
+              const vehicleTags = tags.filter(
+                (t) => t.vehicleId === v.vehicleId && t.status !== 'revoked'
+              );
+              const digitalTag = vehicleTags.find((t) => t.tagType === 'digital');
+              const digitalPaid = digitalTag ? entitlement.isTagPaid(digitalTag) : false;
+              const activeLinkedTags = vehicleTags.length;
+              const confirmingDelete = confirmDeleteId === v.vehicleId;
               return (
                 <div
                   key={v.vehicleId}
@@ -314,35 +562,154 @@ export function VehiclesPage() {
                         .filter(Boolean)
                         .join(' · ') || 'No parking location specified'}
                     </p>
+                    <p className="mt-2 inline-flex items-center gap-1 text-[11px] text-[#64748B]">
+                      <Clock className="h-3 w-3" />
+                      Added: {formatTimestampDisplay(v.createdAt)}
+                    </p>
+
+                    {digitalTag && (
+                      <div
+                        className={`mt-3 rounded-xl border p-3 text-xs ${
+                          digitalPaid && digitalTag.status === 'active'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                            : digitalPaid
+                              ? 'border-slate-200 bg-slate-50 text-[#0B1D33]'
+                              : 'border-amber-200 bg-amber-50 text-amber-950'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-tabular font-bold">
+                            {digitalTag.tagId}
+                          </span>
+                          {digitalPaid && digitalTag.status === 'active' ? (
+                            <span className="inline-flex items-center gap-1 font-semibold">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                              Active
+                            </span>
+                          ) : digitalPaid ? (
+                            <span className="inline-flex items-center gap-1 font-semibold">
+                              Paused (Paid)
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={payingTagId === digitalTag.tagId}
+                              onClick={() => void handlePayAndActivateTag(digitalTag)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-amber-200/80 px-2 py-0.5 font-bold text-amber-950 hover:bg-amber-300/80 disabled:opacity-60"
+                              title="Click to complete ₹149 payment and activate"
+                            >
+                              <CreditCard className="h-3 w-3" />
+                              {payingTagId === digitalTag.tagId
+                                ? 'Processing...'
+                                : 'Payment Pending · Pay'}
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[11px] opacity-85">
+                          QR Generated: {formatTimestampDisplay(digitalTag.createdAt)}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-4">
-                    <button
-                      type="button"
-                      disabled={busyId === v.vehicleId}
-                      onClick={() => handleGenerateDigitalQr(v)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC900] px-3 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800]"
-                    >
-                      <QrCode className="h-3.5 w-3.5" />
-                      {busyId === v.vehicleId ? 'Generating...' : 'Generate Digital QR'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void toggleCalls(v)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs font-semibold text-[#0B1D33]"
-                    >
-                      {callsOn ? (
-                        <>
-                          <PhoneCall className="h-3.5 w-3.5 text-[#168B8B]" />
-                          Calls On
-                        </>
+                  <div className="mt-5 border-t border-[#E2E8F0] pt-4 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!digitalTag ? (
+                        <button
+                          type="button"
+                          disabled={busyId === v.vehicleId || Boolean(blockingUnpaidTag)}
+                          title={
+                            blockingUnpaidTag
+                              ? `Pay for pending Digital QR (${blockingUnpaidTag.tagId}) first`
+                              : 'Generate 1 Digital QR tag for this vehicle'
+                          }
+                          onClick={() => void handleGenerateDigitalQr(v)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC900] px-3 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                          {busyId === v.vehicleId ? 'Generating...' : 'Generate Digital QR'}
+                        </button>
+                      ) : !digitalPaid ? (
+                        <button
+                          type="button"
+                          disabled={payingTagId === digitalTag.tagId}
+                          onClick={() => void handlePayAndActivateTag(digitalTag)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1D33] px-3 py-2 text-xs font-bold text-white hover:bg-[#07182B] disabled:opacity-60"
+                        >
+                          <CreditCard className="h-3.5 w-3.5 text-[#FFC900]" />
+                          {payingTagId === digitalTag.tagId
+                            ? 'Processing...'
+                            : 'Pay ₹149 & Activate'}
+                        </button>
                       ) : (
-                        <>
-                          <PhoneOff className="h-3.5 w-3.5 text-[#64748B]" />
-                          Calls Off
-                        </>
+                        <Link
+                          to="/dashboard/tags"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-3 py-2 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200/70"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 text-[#168B8B]" />
+                          Manage Digital QR
+                        </Link>
                       )}
-                    </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void toggleCalls(v)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-3 py-2 text-xs font-semibold text-[#0B1D33]"
+                      >
+                        {callsOn ? (
+                          <>
+                            <PhoneCall className="h-3.5 w-3.5 text-[#168B8B]" />
+                            Calls On
+                          </>
+                        ) : (
+                          <>
+                            <PhoneOff className="h-3.5 w-3.5 text-[#64748B]" />
+                            Calls Off
+                          </>
+                        )}
+                      </button>
+                      {!confirmingDelete && (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(v.vehicleId)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                          aria-label={`Delete ${v.brand} ${v.model}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      )}
+                    </div>
+
+                    {confirmingDelete && (
+                      <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900 space-y-2">
+                        <p className="font-semibold">
+                          Delete {v.brand} {v.model} ({v.registrationNumber})?
+                        </p>
+                        {activeLinkedTags > 0 && (
+                          <p className="text-[11px] text-red-800">
+                            {activeLinkedTags} linked active/paused QR tag(s) will be automatically revoked.
+                          </p>
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={deletingId === v.vehicleId}
+                            onClick={() => void handleDeleteVehicle(v)}
+                            className="rounded-lg bg-red-700 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-red-800 disabled:opacity-60"
+                          >
+                            {deletingId === v.vehicleId ? 'Deleting...' : 'Confirm Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#0B1D33]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               );

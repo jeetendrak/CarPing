@@ -9,9 +9,10 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { Send, ShieldCheck, RefreshCw, Copy, Volume2, VolumeX } from 'lucide-react';
+import { Send, ShieldCheck, RefreshCw, Copy, Volume2, VolumeX, BellRing } from 'lucide-react';
 import { db } from '../../services/firebase.ts';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
+import { playNotificationSound } from '../../services/notificationSound.ts';
 import {
   generateIdBrowser,
   isJsonResponse,
@@ -35,7 +36,16 @@ interface ConversationInfo {
 
 export function ConversationPage() {
   const { secureToken } = useParams<{ secureToken: string }>();
-  const { soundEnabled, setSoundEnabled, testSound, pushNotification } = useNotifications();
+  const {
+    soundEnabled,
+    soundVolume,
+    audioUnlocked,
+    setSoundEnabled,
+    unlockAudio,
+    testSound,
+    pushNotification,
+    markConversationRead,
+  } = useNotifications();
   const [conversation, setConversation] = useState<ConversationInfo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -43,14 +53,52 @@ export function ConversationPage() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [replyBanner, setReplyBanner] = useState<{
+    preview: string;
+    soundBlocked: boolean;
+  } | null>(null);
 
   const knownMsgIdsRef = useRef<Set<string>>(new Set());
   const initializedMsgsRef = useRef(false);
   const conversationRef = useRef<ConversationInfo | null>(null);
+  const soundEnabledRef = useRef(soundEnabled);
+  const soundVolumeRef = useRef(soundVolume);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const replyBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     conversationRef.current = conversation;
   }, [conversation]);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    soundVolumeRef.current = soundVolume;
+  }, [soundVolume]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (document.title.startsWith('(')) {
+          document.title = 'CarPing — Anonymous Vehicle Chat';
+        }
+        if (conversationRef.current?.conversationId) {
+          markConversationRead(conversationRef.current.conversationId);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (replyBannerTimerRef.current) clearTimeout(replyBannerTimerRef.current);
+    };
+  }, [markConversationRead]);
 
   const handleIncomingMessages = useCallback(
     (incoming: ChatMessage[]) => {
@@ -58,30 +106,76 @@ export function ConversationPage() {
         (a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt)
       );
       if (!initializedMsgsRef.current) {
+        if (sorted.length === 0) {
+          setMessages([]);
+          return;
+        }
         initializedMsgsRef.current = true;
         sorted.forEach((m) => knownMsgIdsRef.current.add(m.messageId));
         setMessages(sorted);
         return;
       }
 
+      const newOwnerMessages: ChatMessage[] = [];
       for (const m of sorted) {
         if (knownMsgIdsRef.current.has(m.messageId)) continue;
         knownMsgIdsRef.current.add(m.messageId);
         if (m.senderType !== 'visitor') {
-          const conv = conversationRef.current;
-          pushNotification({
-            id: `visitor_msg_${m.messageId}`,
-            kind: 'message',
-            title: 'Reply from Vehicle Owner',
-            subtitle: [conv?.vehicleLabel, conv?.issueCategory].filter(Boolean).join(' · '),
-            body: m.message,
-            targetPath: '#stay',
-            conversationId: conv?.conversationId,
-            playSound: true,
-          });
+          newOwnerMessages.push(m);
         }
       }
+
       setMessages(sorted);
+
+      if (newOwnerMessages.length === 0) return;
+
+      const latest = newOwnerMessages[newOwnerMessages.length - 1];
+      const isVisible =
+        typeof document !== 'undefined' && document.visibilityState === 'visible';
+
+      if (isVisible) {
+        // Visitor already has the chat open & visible: play notification sound + inline indicator, NO floating popup
+        if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate([140, 70, 140]);
+          } catch {
+            // Ignore vibration restrictions
+          }
+        }
+        const triggerSound = async () => {
+          let soundBlocked = false;
+          if (soundEnabledRef.current) {
+            const played = await playNotificationSound('message', soundVolumeRef.current);
+            soundBlocked = !played;
+          }
+          setReplyBanner({
+            preview: latest.message,
+            soundBlocked,
+          });
+          if (replyBannerTimerRef.current) clearTimeout(replyBannerTimerRef.current);
+          if (!soundBlocked) {
+            replyBannerTimerRef.current = setTimeout(() => setReplyBanner(null), 5000);
+          }
+        };
+        void triggerSound();
+      } else {
+        // Visitor switched to another tab or screen: play sound, update tab title, and show popup
+        const conv = conversationRef.current;
+        if (typeof document !== 'undefined') {
+          document.title = '(1) Reply from Vehicle Owner · CarPing';
+        }
+        pushNotification({
+          id: `visitor_msg_${latest.messageId}`,
+          kind: 'message',
+          title: 'Reply from Vehicle Owner',
+          subtitle: [conv?.vehicleLabel, conv?.issueCategory].filter(Boolean).join(' · '),
+          body: latest.message,
+          targetPath: '#stay',
+          conversationId: conv?.conversationId,
+          playSound: true,
+          showPopup: true,
+        });
+      }
     },
     [pushNotification]
   );
@@ -164,7 +258,7 @@ export function ConversationPage() {
 
     const fallbackTimer = setInterval(() => {
       void loadConversation();
-    }, 10000);
+    }, 5000);
 
     return () => {
       active = false;
@@ -177,6 +271,9 @@ export function ConversationPage() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!secureToken || !draft.trim()) return;
+    if (soundEnabled) {
+      void unlockAudio();
+    }
     setSending(true);
     setError('');
     try {
@@ -289,6 +386,52 @@ export function ConversationPage() {
       </header>
 
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4 py-4">
+        {soundEnabled && !audioUnlocked && (
+          <button
+            type="button"
+            onClick={() => void testSound('message')}
+            className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-amber-300 bg-[#FFFBEB] px-3.5 py-2.5 text-left text-xs font-semibold text-[#0B1D33] shadow-sm transition-colors hover:bg-amber-100"
+          >
+            <span className="flex items-center gap-2">
+              <BellRing className="h-4 w-4 shrink-0 text-[#0B1D33]" />
+              Tap here to enable reply sound alerts when the Vehicle Owner responds
+            </span>
+            <span className="shrink-0 rounded-lg bg-[#FFC900] px-2.5 py-1 text-[11px] font-bold text-[#0B1D33]">
+              Enable Sound
+            </span>
+          </button>
+        )}
+
+        {replyBanner && (
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs text-teal-950 shadow-sm">
+            <div className="min-w-0">
+              <span className="font-bold">Vehicle Owner replied: </span>
+              <span className="truncate">{replyBanner.preview}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {replyBanner.soundBlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void testSound('message');
+                    setReplyBanner(null);
+                  }}
+                  className="rounded-lg bg-[#0B1D33] px-2.5 py-1 text-[11px] font-bold text-[#FFC900]"
+                >
+                  Play Chime
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setReplyBanner(null)}
+                className="text-[11px] font-semibold text-teal-800 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {loading ? (
           <div className="h-64 animate-pulse rounded-2xl bg-slate-200" />
         ) : !conversation ? (
@@ -342,6 +485,7 @@ export function ConversationPage() {
                   </div>
                 );
               })}
+              <div ref={messagesEndRef} />
             </div>
 
             {error && (
@@ -362,6 +506,11 @@ export function ConversationPage() {
                 <input
                   type="text"
                   value={draft}
+                  onFocus={() => {
+                    if (soundEnabled && !audioUnlocked) {
+                      void unlockAudio();
+                    }
+                  }}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder="Write an anonymous message..."
                   maxLength={1000}

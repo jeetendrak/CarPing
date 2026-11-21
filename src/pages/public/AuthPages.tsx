@@ -6,7 +6,8 @@ import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db } from '../../services/firebase.ts';
-import type { LanguageCode, VehicleType } from '../../types/index.ts';
+import { createDigitalTagDirect, isJsonResponse } from '../../services/tagFallback.ts';
+import type { LanguageCode, Vehicle, VehicleType } from '../../types/index.ts';
 
 function formatFirebaseAuthError(err: unknown, fallback: string): string {
   const code =
@@ -282,7 +283,7 @@ export function RegisterPage() {
       const uid = firebaseUser.uid;
       const vehicleId = `veh_${Date.now().toString(36)}`;
       if (firebaseUser.emailVerified) {
-        await setDoc(doc(db, 'vehicles', vehicleId), {
+        const vehicleData: Vehicle = {
           vehicleId,
           ownerId: uid,
           vehicleType,
@@ -299,6 +300,9 @@ export function RegisterPage() {
             allowEmergency: prefs.enableEmergencyNotifications,
           },
           status: 'active',
+        };
+        await setDoc(doc(db, 'vehicles', vehicleId), {
+          ...vehicleData,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -328,8 +332,9 @@ export function RegisterPage() {
 
         if (qrChoice === 'digital') {
           const idToken = await getIdToken();
+          let handled = false;
           if (idToken) {
-            await fetch('/api/tags/generate-digital', {
+            const res = await fetch('/api/tags/generate-digital', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -337,6 +342,12 @@ export function RegisterPage() {
               },
               body: JSON.stringify({ vehicleId }),
             });
+            if (isJsonResponse(res)) {
+              handled = true;
+            }
+          }
+          if (!handled) {
+            await createDigitalTagDirect(uid, vehicleData).catch(() => {});
           }
           navigate('/dashboard/tags');
           return;
@@ -677,10 +688,10 @@ export function RegisterPage() {
                   }`}
                 >
                   <p className="font-display text-base font-bold text-[#0B1D33]">
-                    Instant Digital QR
+                    Instant Digital QR (₹149)
                   </p>
                   <p className="mt-1 text-xs text-[#64748B]">
-                    Generate & print immediately from your dashboard.
+                    Generated disabled; activates for scanning once payment is confirmed.
                   </p>
                 </button>
                 <button

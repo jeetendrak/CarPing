@@ -239,6 +239,103 @@ export const EmailNotificationProvider = {
       };
     }
   },
+  async sendSocietyRequestNotification(params: {
+    adminEmail: string;
+    requesterEmail: string;
+    requesterName?: string;
+    societyName: string;
+    area?: string;
+    city: string;
+    state?: string;
+    pincode?: string;
+    address?: string;
+    organizationType: string;
+    notes?: string;
+    requestId: string;
+  }): Promise<ProviderResult> {
+    const smtpUrl = process.env.EMAIL_SMTP_URL || '';
+    if (!smtpUrl) {
+      return {
+        channel: 'email',
+        configured: false,
+        mode: isProd ? 'unconfigured' : 'dev_simulated',
+        status: isProd ? 'unavailable' : 'simulated',
+        detail: isProd
+          ? 'Email SMTP provider not configured.'
+          : `[DEV SIMULATION] Admin notification prepared for society request "${params.societyName}".`,
+      };
+    }
+
+    try {
+      const transporter = getSmtpTransporter(smtpUrl);
+      const appUrl = (process.env.APP_URL || '').replace(/\/+$/, '');
+      const adminUrl = `${appUrl}/admin`;
+      const subject = `[CarPing Admin] Unlisted Society Request: ${params.societyName} (${params.city}${params.pincode ? ` - ${params.pincode}` : ''})`;
+      const textBody = [
+        `New Unlisted Society Addition Request`,
+        `Request ID: ${params.requestId}`,
+        `Society / Organization: ${params.societyName}`,
+        `Type: ${params.organizationType}`,
+        params.area ? `Area / Locality: ${params.area}` : '',
+        `City: ${params.city}`,
+        params.state ? `State: ${params.state}` : '',
+        params.pincode ? `Pincode: ${params.pincode}` : '',
+        params.address ? `Address: ${params.address}` : '',
+        `Requested By: ${params.requesterName ? `${params.requesterName} ` : ''}(${params.requesterEmail})`,
+        params.notes ? `Requester Notes: ${params.notes}` : '',
+        ``,
+        `Verify and approve in Admin Portal: ${adminUrl}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const htmlBody = `
+        <div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #E2E8F0;border-radius:12px;background:#ffffff;color:#0F172A;">
+          <div style="background:#0B1D33;color:#ffffff;padding:14px 18px;border-radius:8px;">
+            <span style="font-weight:800;font-size:16px;">Car<span style="color:#FFC900;">Ping</span></span>
+            <span style="float:right;font-size:12px;font-weight:700;color:#FFC900;">SOCIETY REQUEST</span>
+          </div>
+          <h2 style="margin:18px 0 8px;font-size:18px;color:#0B1D33;">${escapeHtml(params.societyName)}</h2>
+          <p style="margin:0 0 12px;font-size:13px;color:#475569;">
+            Submitted by <strong>${escapeHtml(params.requesterName || params.requesterEmail)}</strong> (${escapeHtml(params.requesterEmail)})
+          </p>
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;padding:14px;border-radius:8px;font-size:13px;line-height:1.6;">
+            ${params.area ? `<div><strong>Area:</strong> ${escapeHtml(params.area)}</div>` : ''}
+            <div><strong>City:</strong> ${escapeHtml(params.city)}${params.state ? `, ${escapeHtml(params.state)}` : ''}</div>
+            ${params.pincode ? `<div><strong>Pincode:</strong> ${escapeHtml(params.pincode)}</div>` : ''}
+            ${params.address ? `<div><strong>Address:</strong> ${escapeHtml(params.address)}</div>` : ''}
+            ${params.notes ? `<div><strong>Notes:</strong> ${escapeHtml(params.notes)}</div>` : ''}
+          </div>
+          <a href="${escapeHtml(adminUrl)}" style="display:inline-block;margin-top:18px;background:#FFC900;color:#0B1D33;font-weight:700;font-size:14px;text-decoration:none;padding:11px 18px;border-radius:8px;">Review in Super Admin Portal</a>
+        </div>
+      `;
+
+      await transporter.sendMail({
+        from: resolveFromAddress(smtpUrl),
+        to: params.adminEmail,
+        replyTo: params.requesterEmail,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+
+      return {
+        channel: 'email',
+        configured: true,
+        mode: 'live',
+        status: 'delivered',
+        detail: `Admin notification emailed to ${params.adminEmail}.`,
+      };
+    } catch (err) {
+      return {
+        channel: 'email',
+        configured: true,
+        mode: 'live',
+        status: 'failed',
+        detail: err instanceof Error ? `SMTP delivery failed: ${err.message}` : 'SMTP delivery failed.',
+      };
+    }
+  },
 };
 
 export const WhatsAppNotificationProvider = {

@@ -1,15 +1,25 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  query,
   serverTimestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase.ts';
-import type { CatalogProduct, LanguageCode, QrTag, TagStatus, Vehicle } from '../types/index.ts';
+import type {
+  CatalogProduct,
+  LanguageCode,
+  OrderRecord,
+  QrTag,
+  TagStatus,
+  Vehicle,
+} from '../types/index.ts';
 
 export const BOOTSTRAPPED_SUPERADMIN_EMAIL = 'jeetendrakulkarni1@gmail.com';
 export const FULLSTACK_APP_ORIGIN =
@@ -192,6 +202,19 @@ export function toEpochMillis(val: unknown): number {
     if (typeof obj.seconds === 'number') return obj.seconds * 1000;
   }
   return 0;
+}
+
+export function formatTimestampDisplay(val: unknown): string {
+  const ms = toEpochMillis(val);
+  if (!ms) return 'Pending...';
+  return new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date(ms));
 }
 
 export function isJsonResponse(res: Response): boolean {
@@ -671,10 +694,201 @@ export async function deleteUserDirect(
   await batch.commit();
 }
 
+export interface DigitalEntitlementState {
+  nonRevokedDigital: QrTag[];
+  paidOrderIds: Set<string>;
+  availablePaidOrderId: string | null;
+  unassignedPaidTag: QrTag | undefined;
+  unpaidDigitalTags: QrTag[];
+  isTagPaid: (t: QrTag) => boolean;
+}
+
+export function computeDigitalEntitlement(
+  tags: QrTag[],
+  orders: OrderRecord[]
+): DigitalEntitlementState {
+  const paidDigitalCapacities = new Map<string, number>();
+  const paidOrderIds = new Set<string>();
+
+  for (const o of orders) {
+    if (o.paymentStatus !== 'paid' || !o.orderId) continue;
+    paidOrderIds.add(o.orderId);
+    const items = Array.isArray(o.items) ? o.items : [];
+    const digitalCap = items
+      .filter((it) => it.tagType === 'digital')
+      .reduce(
+        (sum, it) => sum + Number(it.tagCount || 1) * Number(it.quantity || 1),
+        0
+      );
+    if (digitalCap > 0) {
+      paidDigitalCapacities.set(o.orderId, digitalCap);
+    }
+  }
+
+  const nonRevokedDigital = tags.filter(
+    (t) => t.tagType === 'digital' && t.status !== 'revoked'
+  );
+
+  const existingTagIds = new Set(tags.map((t) => t.tagId));
+  const usedPerOrder = new Map<string, number>();
+  for (const t of tags) {
+    if (t.orderId) {
+      usedPerOrder.set(t.orderId, (usedPerOrder.get(t.orderId) || 0) + 1);
+    }
+  }
+  for (const o of orders) {
+    if (o.paymentStatus !== 'paid' || !o.orderId) continue;
+    const targetTagId = String(
+      (o.shippingDetails as Record<string, unknown> | undefined)?.targetTagId || ''
+    );
+    if (targetTagId && existingTagIds.has(targetTagId)) {
+      usedPerOrder.set(o.orderId, Math.max(usedPerOrder.get(o.orderId) || 0, 1));
+    }
+  }
+
+  let availablePaidOrderId: string | null = null;
+  for (const [oId, cap] of paidDigitalCapacities.entries()) {
+    if ((usedPerOrder.get(oId) || 0) < cap) {
+      availablePaidOrderId = oId;
+      break;
+    }
+  }
+
+  const isTagPaid = (t: QrTag) =>
+    t.paymentStatus === 'paid' ||
+    (Boolean(t.orderId) && paidOrderIds.has(t.orderId!));
+
+  const unassignedPaidTag = nonRevokedDigital.find(
+    (t) => !t.vehicleId && isTagPaid(t)
+  );
+  const unpaidDigitalTags = nonRevokedDigital.filter((t) => !isTagPaid(t));
+
+  return {
+    nonRevokedDigital,
+    paidOrderIds,
+    availablePaidOrderId,
+    unassignedPaidTag,
+    unpaidDigitalTags,
+    isTagPaid,
+  };
+}
+
+export async function loadUserDigitalEntitlementDirect(
+  uid: string
+): Promise<DigitalEntitlementState> {
+  const [tagsSnap, ordersSnap] = await Promise.all([
+    getDocs(query(collection(db, 'qrTags'), where('ownerId', '==', uid))),
+    getDocs(query(collection(db, 'orders'), where('userId', '==', uid))),
+  ]);
+  const tags = tagsSnap.docs.map((d) => d.data() as QrTag);
+  const orders = ordersSnap.docs.map((d) => d.data() as OrderRecord);
+  return computeDigitalEntitlement(tags, orders);
+}
+
 export async function createDigitalTagDirect(
   uid: string,
-  vehicle: Vehicle
-): Promise<{ tagId: string; publicToken: string }> {
+  vehicle?: Vehicle | null
+): Promise<{
+  tagId: string;
+  publicToken: string;
+  status: TagStatus;
+  paymentStatus: 'paid' | 'pending';
+}> {
+  const state = await loadUserDigitalEntitlementDirect(uid);
+
+  if (vehicle) {
+    const existingForVehicle = state.nonRevokedDigital.find(
+      (t) => t.vehicleId === vehicle.vehicleId
+    );
+    if (existingForVehicle) {
+      throw new Error(
+        `This vehicle already has a Digital QR tag (${existingForVehicle.tagId}). Only one digital QR tag is allowed per vehicle.`
+      );
+    }
+  }
+
+  if (
+    state.unpaidDigitalTags.length > 0 &&
+    !state.availablePaidOrderId &&
+    !state.unassignedPaidTag
+  ) {
+    const pendingTag = state.unpaidDigitalTags[0];
+    throw new Error(
+      `Complete payment for your existing Digital QR tag (${pendingTag.tagId}) before generating a new one.`
+    );
+  }
+
+  // Bind an existing unassigned paid digital tag if a vehicle was provided
+  if (vehicle && state.unassignedPaidTag) {
+    const tag = state.unassignedPaidTag;
+    const batch = writeBatch(db);
+    const updatePayload: Record<string, unknown> = {
+      vehicleId: vehicle.vehicleId,
+      status: 'active',
+      activatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (tag.paymentStatus !== 'paid') {
+      updatePayload.paymentStatus = 'paid';
+    }
+    batch.update(doc(db, 'qrTags', tag.tagId), updatePayload);
+
+    if (tag.publicTokenHash) {
+      batch.set(doc(db, 'publicTagIndex', tag.publicTokenHash), {
+        publicTokenHash: tag.publicTokenHash,
+        tagId: tag.tagId,
+        vehicleId: vehicle.vehicleId,
+        ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
+        vehicleType: vehicle.vehicleType || 'car',
+        brand: vehicle.brand || 'Vehicle',
+        model: vehicle.model || '',
+        colour: vehicle.colour || '',
+        publicDescription: vehicle.description || '',
+        status: 'active',
+        allowAnonymousMessages: vehicle.publicDisplaySettings?.allowAnonymousMessages !== false,
+        allowMaskedCalls: vehicle.publicDisplaySettings?.allowMaskedCalls === true,
+        allowEmergency: vehicle.publicDisplaySettings?.allowEmergency !== false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'tagRouting', tag.tagId), {
+      tagId: tag.tagId,
+      ownerId: uid,
+      vehicleId: vehicle.vehicleId,
+      ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
+      status: 'active',
+      updatedAt: serverTimestamp(),
+    });
+
+    const auditId = generateIdBrowser('aud');
+    batch.set(doc(db, 'auditLogs', auditId), {
+      auditId,
+      actorId: uid,
+      action: 'DIGITAL_QR_VEHICLE_ATTACHED',
+      entityType: 'qrTag',
+      entityId: tag.tagId,
+      details: { vehicleId: vehicle.vehicleId, status: 'active' },
+      timestamp: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return {
+      tagId: tag.tagId,
+      publicToken: tag.publicToken || '',
+      status: 'active',
+      paymentStatus: 'paid',
+    };
+  }
+
+  const hasPaidSlot = Boolean(state.availablePaidOrderId);
+  const paymentStatus: 'paid' | 'pending' = hasPaidSlot ? 'paid' : 'pending';
+  const initialStatus: TagStatus = hasPaidSlot
+    ? vehicle
+      ? 'active'
+      : 'pending_activation'
+    : 'temporarily_disabled';
+
   const tagId = generateIdBrowser('tag');
   const publicToken = generateSecureTokenBrowser(24);
   const publicTokenHash = await sha256HexBrowser(publicToken);
@@ -686,12 +900,14 @@ export async function createDigitalTagDirect(
     publicToken,
     publicTokenHash,
     ownerId: uid,
-    vehicleId: vehicle.vehicleId,
-    ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
+    ...(vehicle ? { vehicleId: vehicle.vehicleId } : {}),
+    ...(vehicle?.organizationId ? { organizationId: vehicle.organizationId } : {}),
+    ...(state.availablePaidOrderId ? { orderId: state.availablePaidOrderId } : {}),
+    paymentStatus,
     tagType: 'digital',
-    status: 'active',
+    status: initialStatus,
     scanCount: 0,
-    activatedAt: serverTimestamp(),
+    ...(initialStatus === 'active' ? { activatedAt: serverTimestamp() } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -699,26 +915,26 @@ export async function createDigitalTagDirect(
   batch.set(doc(db, 'publicTagIndex', publicTokenHash), {
     publicTokenHash,
     tagId,
-    vehicleId: vehicle.vehicleId,
-    ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
-    vehicleType: vehicle.vehicleType || 'car',
-    brand: vehicle.brand || 'Vehicle',
-    model: vehicle.model || '',
-    colour: vehicle.colour || '',
-    publicDescription: vehicle.description || '',
-    status: 'active',
-    allowAnonymousMessages: vehicle.publicDisplaySettings?.allowAnonymousMessages !== false,
-    allowMaskedCalls: vehicle.publicDisplaySettings?.allowMaskedCalls === true,
-    allowEmergency: vehicle.publicDisplaySettings?.allowEmergency !== false,
+    ...(vehicle ? { vehicleId: vehicle.vehicleId } : {}),
+    ...(vehicle?.organizationId ? { organizationId: vehicle.organizationId } : {}),
+    vehicleType: vehicle?.vehicleType || 'car',
+    brand: vehicle?.brand || '',
+    model: vehicle?.model || '',
+    colour: vehicle?.colour || '',
+    publicDescription: vehicle?.description || '',
+    status: initialStatus,
+    allowAnonymousMessages: vehicle?.publicDisplaySettings?.allowAnonymousMessages !== false,
+    allowMaskedCalls: vehicle?.publicDisplaySettings?.allowMaskedCalls === true,
+    allowEmergency: vehicle?.publicDisplaySettings?.allowEmergency !== false,
     updatedAt: serverTimestamp(),
   });
 
   batch.set(doc(db, 'tagRouting', tagId), {
     tagId,
     ownerId: uid,
-    vehicleId: vehicle.vehicleId,
-    ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
-    status: 'active',
+    ...(vehicle ? { vehicleId: vehicle.vehicleId } : {}),
+    ...(vehicle?.organizationId ? { organizationId: vehicle.organizationId } : {}),
+    status: initialStatus,
     updatedAt: serverTimestamp(),
   });
 
@@ -728,95 +944,115 @@ export async function createDigitalTagDirect(
     action: 'DIGITAL_QR_GENERATED',
     entityType: 'qrTag',
     entityId: tagId,
-    details: { vehicleId: vehicle.vehicleId },
+    details: {
+      vehicleId: vehicle?.vehicleId || null,
+      paymentStatus,
+      status: initialStatus,
+    },
     timestamp: serverTimestamp(),
   });
 
   await batch.commit();
-  return { tagId, publicToken };
+  return { tagId, publicToken, status: initialStatus, paymentStatus };
 }
 
-export async function createLiveTestKitDirect(
-  uid: string
-): Promise<{ vehicleId: string; tagId: string; publicToken: string }> {
-  const vehicleId = generateIdBrowser('veh');
-  const tagId = generateIdBrowser('tag');
-  const publicToken = generateSecureTokenBrowser(24);
-  const publicTokenHash = await sha256HexBrowser(publicToken);
-  const auditId = generateIdBrowser('aud');
+export async function attachVehicleToTagDirect(
+  uid: string,
+  tag: QrTag,
+  vehicle: Vehicle
+): Promise<{
+  tagId: string;
+  vehicleId: string;
+  status: TagStatus;
+  paymentStatus: 'paid' | 'pending';
+}> {
+  if (tag.status === 'revoked') {
+    throw new Error('Revoked tags cannot be assigned to a vehicle.');
+  }
+
+  const state = await loadUserDigitalEntitlementDirect(uid);
+  if (tag.tagType === 'digital') {
+    const duplicate = state.nonRevokedDigital.find(
+      (t) => t.vehicleId === vehicle.vehicleId && t.tagId !== tag.tagId
+    );
+    if (duplicate) {
+      throw new Error(
+        `Selected vehicle already has Digital QR tag (${duplicate.tagId}). Only one digital QR tag is allowed per vehicle.`
+      );
+    }
+  }
+
+  const isPaid = tag.tagType !== 'digital' || state.isTagPaid(tag);
+  const nextStatus: TagStatus = isPaid ? 'active' : 'temporarily_disabled';
 
   const batch = writeBatch(db);
-  batch.set(doc(db, 'vehicles', vehicleId), {
-    vehicleId,
-    ownerId: uid,
-    vehicleType: 'car',
-    brand: 'Tata',
-    model: 'Nexon EV',
-    registrationNumber: 'MH 12 CP 2026',
-    colour: 'Silver',
-    description: 'Live CarPing test vehicle near main gate',
-    parkingLocation: 'Residency Parking',
-    parkingSlot: 'A-101',
-    publicDisplaySettings: {
-      allowAnonymousMessages: true,
-      allowMaskedCalls: false,
-      allowEmergency: true,
+  const tagPatch: Record<string, unknown> = {
+    vehicleId: vehicle.vehicleId,
+    status: nextStatus,
+    updatedAt: serverTimestamp(),
+  };
+  if (isPaid) {
+    tagPatch.activatedAt = serverTimestamp();
+    if (tag.paymentStatus !== 'paid') {
+      tagPatch.paymentStatus = 'paid';
+    }
+  }
+  batch.update(doc(db, 'qrTags', tag.tagId), tagPatch);
+
+  batch.set(
+    doc(db, 'tagRouting', tag.tagId),
+    {
+      tagId: tag.tagId,
+      ownerId: tag.ownerId || uid,
+      vehicleId: vehicle.vehicleId,
+      ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
     },
-    status: 'active',
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+    { merge: true }
+  );
 
-  batch.set(doc(db, 'qrTags', tagId), {
-    tagId,
-    publicToken,
-    publicTokenHash,
-    ownerId: uid,
-    vehicleId,
-    tagType: 'digital',
-    status: 'active',
-    scanCount: 0,
-    activatedAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  if (tag.publicTokenHash) {
+    batch.set(doc(db, 'publicTagIndex', tag.publicTokenHash), {
+      publicTokenHash: tag.publicTokenHash,
+      tagId: tag.tagId,
+      vehicleId: vehicle.vehicleId,
+      ...(vehicle.organizationId ? { organizationId: vehicle.organizationId } : {}),
+      vehicleType: vehicle.vehicleType || 'car',
+      brand: vehicle.brand || 'Vehicle',
+      model: vehicle.model || '',
+      colour: vehicle.colour || '',
+      publicDescription: vehicle.description || '',
+      status: nextStatus,
+      allowAnonymousMessages: vehicle.publicDisplaySettings?.allowAnonymousMessages !== false,
+      allowMaskedCalls: vehicle.publicDisplaySettings?.allowMaskedCalls === true,
+      allowEmergency: vehicle.publicDisplaySettings?.allowEmergency !== false,
+      updatedAt: serverTimestamp(),
+    });
+  }
 
-  batch.set(doc(db, 'publicTagIndex', publicTokenHash), {
-    publicTokenHash,
-    tagId,
-    vehicleId,
-    vehicleType: 'car',
-    brand: 'Tata',
-    model: 'Nexon EV',
-    colour: 'Silver',
-    publicDescription: 'Live CarPing test vehicle near main gate',
-    status: 'active',
-    allowAnonymousMessages: true,
-    allowMaskedCalls: false,
-    allowEmergency: true,
-    updatedAt: serverTimestamp(),
-  });
-
-  batch.set(doc(db, 'tagRouting', tagId), {
-    tagId,
-    ownerId: uid,
-    vehicleId,
-    status: 'active',
-    updatedAt: serverTimestamp(),
-  });
-
+  const auditId = generateIdBrowser('aud');
   batch.set(doc(db, 'auditLogs', auditId), {
     auditId,
     actorId: uid,
-    action: 'LIVE_TEST_TAG_ACTIVATED',
+    action: 'TAG_VEHICLE_ATTACHED',
     entityType: 'qrTag',
-    entityId: tagId,
-    details: { vehicleId },
+    entityId: tag.tagId,
+    details: {
+      vehicleId: vehicle.vehicleId,
+      status: nextStatus,
+      paymentStatus: isPaid ? 'paid' : 'pending',
+    },
     timestamp: serverTimestamp(),
   });
 
   await batch.commit();
-  return { vehicleId, tagId, publicToken };
+  return {
+    tagId: tag.tagId,
+    vehicleId: vehicle.vehicleId,
+    status: nextStatus,
+    paymentStatus: isPaid ? 'paid' : 'pending',
+  };
 }
 
 export async function updateTagStatusDirect(
@@ -824,6 +1060,27 @@ export async function updateTagStatusDirect(
   tag: QrTag,
   nextStatus: TagStatus
 ): Promise<void> {
+  if (tag.tagType === 'digital' && nextStatus === 'active') {
+    const ordersSnap = await getDocs(
+      query(collection(db, 'orders'), where('userId', '==', uid))
+    );
+    const paidOrderIds = new Set(
+      ordersSnap.docs
+        .map((d) => d.data() as OrderRecord)
+        .filter((o) => o.paymentStatus === 'paid' && o.orderId)
+        .map((o) => o.orderId)
+    );
+    const isPaid =
+      tag.paymentStatus === 'paid' ||
+      (Boolean(tag.orderId) && paidOrderIds.has(tag.orderId!));
+    if (!isPaid) {
+      throw new Error('Payment must be completed before activating this Digital QR tag.');
+    }
+    if (!tag.vehicleId) {
+      throw new Error('Please attach a vehicle to this Digital QR tag before activating it.');
+    }
+  }
+
   const batch = writeBatch(db);
   batch.update(doc(db, 'qrTags', tag.tagId), {
     status: nextStatus,
@@ -847,4 +1104,259 @@ export async function updateTagStatusDirect(
     });
   }
   await batch.commit();
+}
+
+export async function restoreRevokedTagDirect(
+  uid: string,
+  tag: QrTag
+): Promise<{
+  status: TagStatus;
+  vehicleId: string | null;
+  isPaid: boolean;
+  detachedReason: 'deleted_vehicle' | 'duplicate_vehicle_tag' | null;
+}> {
+  if (tag.status !== 'revoked') {
+    throw new Error('Only revoked tags can be restored.');
+  }
+
+  const state = await loadUserDigitalEntitlementDirect(uid);
+  const isPaid = tag.tagType === 'digital' ? state.isTagPaid(tag) : Boolean(tag.activatedAt);
+
+  let keepVehicle: Vehicle | null = null;
+  let detachedReason: 'deleted_vehicle' | 'duplicate_vehicle_tag' | null = null;
+
+  if (tag.vehicleId) {
+    const vSnap = await getDoc(doc(db, 'vehicles', tag.vehicleId));
+    if (!vSnap.exists()) {
+      detachedReason = 'deleted_vehicle';
+    } else {
+      const vData = vSnap.data() as Vehicle;
+      if (vData.ownerId !== (tag.ownerId || uid)) {
+        detachedReason = 'deleted_vehicle';
+      } else if (
+        tag.tagType === 'digital' &&
+        state.nonRevokedDigital.some(
+          (t) => t.vehicleId === tag.vehicleId && t.tagId !== tag.tagId
+        )
+      ) {
+        detachedReason = 'duplicate_vehicle_tag';
+      } else {
+        keepVehicle = vData;
+      }
+    }
+  }
+
+  let restoredStatus: TagStatus;
+  if (tag.tagType === 'digital') {
+    if (!isPaid) {
+      restoredStatus = 'temporarily_disabled';
+    } else if (keepVehicle) {
+      restoredStatus = 'active';
+    } else {
+      restoredStatus = 'pending_activation';
+    }
+  } else {
+    restoredStatus = isPaid && keepVehicle ? 'active' : 'pending_activation';
+  }
+
+  const batch = writeBatch(db);
+  const tagPatch: Record<string, unknown> = {
+    status: restoredStatus,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (!keepVehicle && tag.vehicleId) {
+    tagPatch.vehicleId = deleteField();
+    if (tag.organizationId) {
+      tagPatch.organizationId = deleteField();
+    }
+  }
+  if (tag.tagType === 'digital' && !isPaid && tag.activatedAt) {
+    tagPatch.activatedAt = deleteField();
+  }
+  if (restoredStatus === 'active' && !tag.activatedAt) {
+    tagPatch.activatedAt = serverTimestamp();
+  }
+  if (tag.tagType === 'digital' && isPaid && tag.paymentStatus !== 'paid') {
+    tagPatch.paymentStatus = 'paid';
+  }
+
+  batch.update(doc(db, 'qrTags', tag.tagId), tagPatch);
+
+  batch.set(doc(db, 'tagRouting', tag.tagId), {
+    tagId: tag.tagId,
+    ownerId: tag.ownerId || uid,
+    ...(keepVehicle ? { vehicleId: keepVehicle.vehicleId } : {}),
+    ...(keepVehicle?.organizationId ? { organizationId: keepVehicle.organizationId } : {}),
+    status: restoredStatus,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (tag.publicTokenHash) {
+    if (keepVehicle) {
+      const pubSettings = keepVehicle.publicDisplaySettings || {
+        allowAnonymousMessages: true,
+        allowMaskedCalls: false,
+        allowEmergency: true,
+      };
+      batch.set(doc(db, 'publicTagIndex', tag.publicTokenHash), {
+        publicTokenHash: tag.publicTokenHash,
+        tagId: tag.tagId,
+        vehicleId: keepVehicle.vehicleId,
+        ...(keepVehicle.organizationId ? { organizationId: keepVehicle.organizationId } : {}),
+        vehicleType: keepVehicle.vehicleType || 'car',
+        brand: keepVehicle.brand || 'Vehicle',
+        model: keepVehicle.model || '',
+        colour: keepVehicle.colour || '',
+        publicDescription: keepVehicle.description || '',
+        status: restoredStatus,
+        allowAnonymousMessages: pubSettings.allowAnonymousMessages !== false,
+        allowMaskedCalls: pubSettings.allowMaskedCalls === true,
+        allowEmergency: pubSettings.allowEmergency !== false,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(doc(db, 'publicTagIndex', tag.publicTokenHash), {
+        publicTokenHash: tag.publicTokenHash,
+        tagId: tag.tagId,
+        vehicleType: 'car',
+        brand: '',
+        model: '',
+        colour: '',
+        publicDescription: '',
+        status: restoredStatus,
+        allowAnonymousMessages: true,
+        allowMaskedCalls: false,
+        allowEmergency: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const auditId = generateIdBrowser('aud');
+  batch.set(doc(db, 'auditLogs', auditId), {
+    auditId,
+    actorId: uid,
+    action: 'TAG_REVOKE_CANCELLED',
+    entityType: 'qrTag',
+    entityId: tag.tagId,
+    details: {
+      restoredStatus,
+      vehicleId: keepVehicle?.vehicleId || null,
+      detachedReason,
+    },
+    timestamp: serverTimestamp(),
+  });
+
+  await batch.commit();
+  return {
+    status: restoredStatus,
+    vehicleId: keepVehicle?.vehicleId || null,
+    isPaid,
+    detachedReason,
+  };
+}
+
+export async function deleteRevokedTagDirect(uid: string, tag: QrTag): Promise<void> {
+  if (tag.status !== 'revoked') {
+    throw new Error('Only revoked QR tags can be permanently deleted. Revoke the tag first.');
+  }
+  const batch = writeBatch(db);
+  if (tag.publicTokenHash) {
+    batch.delete(doc(db, 'publicTagIndex', tag.publicTokenHash));
+  }
+  batch.delete(doc(db, 'tagRouting', tag.tagId));
+  batch.delete(doc(db, 'qrTags', tag.tagId));
+  const auditId = generateIdBrowser('aud');
+  batch.set(doc(db, 'auditLogs', auditId), {
+    auditId,
+    actorId: uid,
+    action: 'REVOKED_TAG_DELETED',
+    entityType: 'qrTag',
+    entityId: tag.tagId,
+    details: { tagType: tag.tagType, vehicleId: tag.vehicleId || null },
+    timestamp: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+export async function deleteVehicleDirect(
+  uid: string,
+  vehicleId: string
+): Promise<{ deletedTags: number; revokedTags: number; deletedDocuments: number }> {
+  const { query: fsQuery, where: fsWhere } = await import('firebase/firestore');
+  const [tagsSnap, docsSnap] = await Promise.all([
+    getDocs(
+      fsQuery(
+        collection(db, 'qrTags'),
+        fsWhere('ownerId', '==', uid),
+        fsWhere('vehicleId', '==', vehicleId)
+      )
+    ),
+    getDocs(
+      fsQuery(
+        collection(db, 'vehicleDocuments'),
+        fsWhere('ownerId', '==', uid),
+        fsWhere('vehicleId', '==', vehicleId)
+      )
+    ),
+  ]);
+
+  const batch = writeBatch(db);
+  let deletedTags = 0;
+  let revokedTags = 0;
+
+  for (const tagDoc of tagsSnap.docs) {
+    const t = tagDoc.data() as QrTag;
+    if (t.status === 'revoked') {
+      if (t.publicTokenHash) {
+        batch.delete(doc(db, 'publicTagIndex', t.publicTokenHash));
+      }
+      batch.delete(doc(db, 'tagRouting', t.tagId));
+      batch.delete(doc(db, 'qrTags', t.tagId));
+      deletedTags++;
+    } else {
+      batch.update(doc(db, 'qrTags', t.tagId), {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(
+        doc(db, 'tagRouting', t.tagId),
+        {
+          tagId: t.tagId,
+          ownerId: t.ownerId || uid,
+          vehicleId,
+          status: 'revoked',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      if (t.publicTokenHash) {
+        batch.update(doc(db, 'publicTagIndex', t.publicTokenHash), {
+          status: 'revoked',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      revokedTags++;
+    }
+  }
+
+  for (const vDoc of docsSnap.docs) {
+    batch.delete(doc(db, 'vehicleDocuments', vDoc.id));
+  }
+
+  batch.delete(doc(db, 'vehicles', vehicleId));
+  const auditId = generateIdBrowser('aud');
+  batch.set(doc(db, 'auditLogs', auditId), {
+    auditId,
+    actorId: uid,
+    action: 'VEHICLE_DELETED',
+    entityType: 'vehicle',
+    entityId: vehicleId,
+    details: { deletedTags, revokedTags, deletedDocuments: docsSnap.size },
+    timestamp: serverTimestamp(),
+  });
+
+  await batch.commit();
+  return { deletedTags, revokedTags, deletedDocuments: docsSnap.size };
 }

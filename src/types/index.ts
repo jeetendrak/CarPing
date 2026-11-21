@@ -83,6 +83,7 @@ export interface QrTag {
   vehicleId?: string;
   organizationId?: string;
   orderId?: string;
+  paymentStatus?: 'pending' | 'paid' | 'failed' | 'refunded';
   tagType: 'digital' | 'physical_car' | 'physical_bike' | 'fleet' | 'society';
   status: TagStatus;
   scanCount?: number;
@@ -165,6 +166,7 @@ export interface HouseholdMember {
 export interface Organization {
   organizationId: string;
   ownerId: string;
+  societyId?: string;
   name: string;
   type:
     | 'housing_society'
@@ -172,7 +174,12 @@ export interface Organization {
     | 'office'
     | 'parking_operator'
     | 'fleet_company';
+  area?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
   address?: string;
+  registrationNo?: string;
   blocks?: string[];
   parkingZones?: string[];
   status: 'active' | 'pending' | 'suspended';
@@ -257,3 +264,47 @@ export interface CatalogProduct {
   features: string[];
   recommended?: boolean;
 }
+
+export interface SocietyDirectoryEntry {
+  societyId: string;
+  name: string;
+  area?: string;
+  city: string;
+  state?: string;
+  pincode?: string;
+  address?: string;
+  type: Organization['type'];
+  registrationNo?: string;
+  blocks?: string[];
+  parkingZones?: string[];
+  status: 'active' | 'inactive';
+  source: 'import' | 'admin' | 'request_approved';
+  searchText?: string;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SocietyRequestRecord {
+  requestId: string;
+  requestedByUid: string;
+  requestedByEmail: string;
+  requestedByName?: string;
+  societyName: string;
+  area?: string;
+  city: string;
+  state?: string;
+  pincode?: string;
+  address?: string;
+  organizationType: Organization['type'];
+  registrationNo?: string;
+  notes?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: unknown;
+  approvedSocietyId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+

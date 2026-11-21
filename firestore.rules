@@ -128,12 +128,18 @@ service cloud.firestore {
 
     function isValidOrganization(d) {
       return d.keys().hasAll(['organizationId', 'ownerId', 'name', 'type', 'status', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['organizationId', 'ownerId', 'name', 'type', 'address', 'blocks', 'parkingZones', 'branding', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['organizationId', 'ownerId', 'societyId', 'name', 'type', 'area', 'city', 'state', 'pincode', 'address', 'registrationNo', 'blocks', 'parkingZones', 'branding', 'status', 'createdAt', 'updatedAt']) &&
         isValidId(d.organizationId) &&
         isValidId(d.ownerId) &&
-        d.name is string && d.name.size() >= 2 && d.name.size() <= 160 &&
+        (!('societyId' in d) || (d.societyId is string && d.societyId.size() <= 128)) &&
+        d.name is string && d.name.size() >= 2 && d.name.size() <= 180 &&
         d.type in ['housing_society', 'apartment_complex', 'office', 'parking_operator', 'fleet_company'] &&
-        (!('address' in d) || (d.address is string && d.address.size() <= 300)) &&
+        (!('area' in d) || (d.area is string && d.area.size() <= 120)) &&
+        (!('city' in d) || (d.city is string && d.city.size() <= 100)) &&
+        (!('state' in d) || (d.state is string && d.state.size() <= 80)) &&
+        (!('pincode' in d) || (d.pincode is string && d.pincode.size() <= 16)) &&
+        (!('address' in d) || (d.address is string && d.address.size() <= 320)) &&
+        (!('registrationNo' in d) || (d.registrationNo is string && d.registrationNo.size() <= 80)) &&
         (!('blocks' in d) || (d.blocks is list && d.blocks.size() <= 50)) &&
         (!('parkingZones' in d) || (d.parkingZones is list && d.parkingZones.size() <= 50)) &&
         (!('branding' in d) || d.branding is map) &&
@@ -175,9 +181,16 @@ service cloud.firestore {
         d.createdAt is timestamp && d.updatedAt is timestamp;
     }
 
+    function hasPaidOrderAfter(orderId, uid) {
+      return orderId is string && orderId.size() >= 1 &&
+        existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(orderId)).data.userId == uid &&
+        getAfter(/databases/$(database)/documents/orders/$(orderId)).data.paymentStatus == 'paid';
+    }
+
     function isValidQrTag(d) {
       return d.keys().hasAll(['tagId', 'publicTokenHash', 'tagType', 'status', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['tagId', 'publicToken', 'publicTokenHash', 'ownerId', 'vehicleId', 'organizationId', 'orderId', 'tagType', 'status', 'scanCount', 'activatedAt', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['tagId', 'publicToken', 'publicTokenHash', 'ownerId', 'vehicleId', 'organizationId', 'orderId', 'paymentStatus', 'tagType', 'status', 'scanCount', 'activatedAt', 'createdAt', 'updatedAt']) &&
         isValidId(d.tagId) &&
         d.publicTokenHash is string && d.publicTokenHash.size() >= 32 && d.publicTokenHash.size() <= 128 &&
         (!('publicToken' in d) || (d.publicToken is string && d.publicToken.size() <= 128)) &&
@@ -185,6 +198,7 @@ service cloud.firestore {
         (!('vehicleId' in d) || (d.vehicleId is string && d.vehicleId.size() <= 128)) &&
         (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
         (!('orderId' in d) || (d.orderId is string && d.orderId.size() <= 128)) &&
+        (!('paymentStatus' in d) || d.paymentStatus in ['pending', 'paid', 'failed', 'refunded']) &&
         d.tagType in ['digital', 'physical_car', 'physical_bike', 'fleet', 'society'] &&
         d.status in ['reserved', 'pending_activation', 'active', 'temporarily_disabled', 'lost', 'suspended', 'revoked', 'transferred'] &&
         (!('scanCount' in d) || (d.scanCount is number && d.scanCount >= 0)) &&
@@ -388,6 +402,51 @@ service cloud.firestore {
         d.timestamp is timestamp;
     }
 
+    function isValidSociety(d) {
+      return d.keys().hasAll(['societyId', 'name', 'city', 'type', 'status', 'source', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['societyId', 'name', 'area', 'city', 'state', 'pincode', 'address', 'type', 'registrationNo', 'blocks', 'parkingZones', 'status', 'source', 'searchText', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidId(d.societyId) &&
+        d.name is string && d.name.size() >= 2 && d.name.size() <= 180 &&
+        (!('area' in d) || (d.area is string && d.area.size() <= 120)) &&
+        d.city is string && d.city.size() >= 1 && d.city.size() <= 100 &&
+        (!('state' in d) || (d.state is string && d.state.size() <= 80)) &&
+        (!('pincode' in d) || (d.pincode is string && d.pincode.size() <= 16)) &&
+        (!('address' in d) || (d.address is string && d.address.size() <= 320)) &&
+        d.type in ['housing_society', 'apartment_complex', 'office', 'parking_operator', 'fleet_company'] &&
+        (!('registrationNo' in d) || (d.registrationNo is string && d.registrationNo.size() <= 80)) &&
+        (!('blocks' in d) || (d.blocks is list && d.blocks.size() <= 50)) &&
+        (!('parkingZones' in d) || (d.parkingZones is list && d.parkingZones.size() <= 50)) &&
+        d.status in ['active', 'inactive'] &&
+        d.source in ['import', 'admin', 'request_approved'] &&
+        (!('searchText' in d) || (d.searchText is string && d.searchText.size() <= 500)) &&
+        (!('createdBy' in d) || (d.createdBy is string && d.createdBy.size() <= 128)) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
+    function isValidSocietyRequest(d) {
+      return d.keys().hasAll(['requestId', 'requestedByUid', 'requestedByEmail', 'societyName', 'city', 'organizationType', 'status', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['requestId', 'requestedByUid', 'requestedByEmail', 'requestedByName', 'societyName', 'area', 'city', 'state', 'pincode', 'address', 'organizationType', 'registrationNo', 'notes', 'status', 'adminNotes', 'reviewedBy', 'reviewedAt', 'approvedSocietyId', 'createdAt', 'updatedAt']) &&
+        isValidId(d.requestId) &&
+        isValidId(d.requestedByUid) &&
+        d.requestedByEmail is string && d.requestedByEmail.size() >= 3 && d.requestedByEmail.size() <= 200 &&
+        (!('requestedByName' in d) || (d.requestedByName is string && d.requestedByName.size() <= 120)) &&
+        d.societyName is string && d.societyName.size() >= 2 && d.societyName.size() <= 180 &&
+        (!('area' in d) || (d.area is string && d.area.size() <= 120)) &&
+        d.city is string && d.city.size() >= 1 && d.city.size() <= 100 &&
+        (!('state' in d) || (d.state is string && d.state.size() <= 80)) &&
+        (!('pincode' in d) || (d.pincode is string && d.pincode.size() <= 16)) &&
+        (!('address' in d) || (d.address is string && d.address.size() <= 320)) &&
+        d.organizationType in ['housing_society', 'apartment_complex', 'office', 'parking_operator', 'fleet_company'] &&
+        (!('registrationNo' in d) || (d.registrationNo is string && d.registrationNo.size() <= 80)) &&
+        (!('notes' in d) || (d.notes is string && d.notes.size() <= 600)) &&
+        d.status in ['pending', 'approved', 'rejected'] &&
+        (!('adminNotes' in d) || (d.adminNotes is string && d.adminNotes.size() <= 500)) &&
+        (!('reviewedBy' in d) || (d.reviewedBy is string && d.reviewedBy.size() <= 128)) &&
+        (!('reviewedAt' in d) || d.reviewedAt is timestamp) &&
+        (!('approvedSocietyId' in d) || (d.approvedSocietyId is string && d.approvedSocietyId.size() <= 128)) &&
+        d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+
     // 4. Collection Rules
 
     match /admins/{userId} {
@@ -507,7 +566,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'blocks', 'parkingZones', 'branding', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['societyId', 'name', 'type', 'area', 'city', 'state', 'pincode', 'address', 'registrationNo', 'blocks', 'parkingZones', 'branding', 'updatedAt'])
         )
       );
       allow delete: if isAdmin();
@@ -575,18 +634,55 @@ service cloud.firestore {
       );
       allow create: if isValidId(tagId) && isVerifiedEmail() && isValidQrTag(incoming()) && (
         isAdmin() ||
-        (incoming().tagType == 'digital' && incoming().ownerId == request.auth.uid) ||
+        (
+          incoming().tagType == 'digital' &&
+          incoming().ownerId == request.auth.uid &&
+          (
+            (incoming().status in ['temporarily_disabled', 'pending_activation', 'reserved'] && (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending' || (incoming().paymentStatus == 'paid' && hasPaidOrderAfter(incoming().orderId, request.auth.uid)))) ||
+            (incoming().status == 'active' && incoming().paymentStatus == 'paid' && ('vehicleId' in incoming()) && incoming().vehicleId is string && incoming().vehicleId.size() > 0 && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
+          )
+        ) ||
         isOrgAdmin(incoming().organizationId)
       ) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(tagId) && isValidQrTag(incoming()) && (
         isAdmin() || (
           isVerifiedEmail() &&
           existing().ownerId == request.auth.uid &&
-          existing().status != 'revoked' &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().tagType == existing().tagType &&
+          (
+            existing().status != 'revoked' ||
+            incoming().status in ['temporarily_disabled', 'pending_activation', 'active']
+          ) &&
           incoming().publicTokenHash == existing().publicTokenHash &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'status', 'ownerId', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'organizationId', 'status', 'ownerId', 'activatedAt', 'orderId', 'paymentStatus', 'updatedAt']) &&
+          (
+            !('paymentStatus' in incoming().diff(existing()).affectedKeys()) ||
+            (incoming().paymentStatus == 'paid' && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
+          ) &&
+          (
+            existing().tagType != 'digital' ||
+            incoming().status != 'active' ||
+            (
+              ('vehicleId' in incoming()) && incoming().vehicleId is string && incoming().vehicleId.size() > 0 &&
+              (
+                existing().paymentStatus == 'paid' ||
+                (incoming().paymentStatus == 'paid' && hasPaidOrderAfter(incoming().orderId, request.auth.uid)) ||
+                ('orderId' in existing() && existing().orderId is string && existing().orderId.size() > 0 && hasPaidOrderAfter(existing().orderId, request.auth.uid))
+              )
+            )
+          ) &&
+          (
+            existing().status != 'revoked' ||
+            existing().tagType == 'digital' ||
+            incoming().status != 'active' ||
+            (
+              ('vehicleId' in incoming()) && incoming().vehicleId is string && incoming().vehicleId.size() > 0 &&
+              (('activatedAt' in existing()) || ('activatedAt' in incoming()))
+            )
+          )
         ) || (
           isVerifiedEmail() &&
           existing().status == 'pending_activation' &&
@@ -600,7 +696,10 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)).data.usedBy == request.auth.uid
         )
       );
-      allow delete: if isAdmin();
+      allow delete: if isValidId(tagId) && (
+        isAdmin() ||
+        (isVerifiedEmail() && existing().ownerId == request.auth.uid && existing().status == 'revoked')
+      );
     }
 
     match /publicTagIndex/{publicTokenHash} {
@@ -609,7 +708,14 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isValidId(publicTokenHash) && isVerifiedEmail() && isValidPublicTagIndex(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(publicTokenHash) && isVerifiedEmail() && isValidPublicTagIndex(incoming()) && incoming().updatedAt == request.time;
-      allow delete: if isAdmin();
+      allow delete: if isValidId(publicTokenHash) && (
+        isAdmin() || (
+          isVerifiedEmail() &&
+          existing().status == 'revoked' &&
+          exists(/databases/$(database)/documents/qrTags/$(existing().tagId)) &&
+          get(/databases/$(database)/documents/qrTags/$(existing().tagId)).data.ownerId == request.auth.uid
+        )
+      );
     }
 
     match /tagRouting/{tagId} {
@@ -621,7 +727,10 @@ service cloud.firestore {
         incoming().keys().hasOnly(['tagId', 'ownerId', 'vehicleId', 'organizationId', 'status', 'updatedAt']) &&
         isValidId(incoming().tagId) && isValidId(incoming().ownerId) &&
         incoming().updatedAt == request.time;
-      allow delete: if isAdmin();
+      allow delete: if isValidId(tagId) && (
+        isAdmin() ||
+        (isVerifiedEmail() && existing().ownerId == request.auth.uid && existing().status == 'revoked')
+      );
     }
 
     match /tagActivationCredentials/{tagId} {
@@ -805,9 +914,10 @@ service cloud.firestore {
         isAdmin() || (
           isVerifiedEmail() &&
           incoming().userId == request.auth.uid &&
-          incoming().provider == 'dev_test' &&
-          incoming().mode == 'test' &&
-          incoming().createdAt == request.time
+          incoming().createdAt == request.time && (
+            (incoming().provider == 'dev_test' && incoming().mode == 'test') ||
+            (incoming().provider == 'razorpay' && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
+          )
         )
       );
       allow update: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming());
@@ -832,6 +942,35 @@ service cloud.firestore {
       allow get: if settingsId == 'public_catalog' || isAdmin();
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin();
+    }
+
+    match /societies/{societyId} {
+      allow get, list: if isAdmin() || (isSignedIn() && existing().status == 'active');
+      allow create: if isValidId(societyId) && isAdmin() && isValidSociety(incoming()) &&
+        incoming().societyId == societyId &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(societyId) && isValidSociety(incoming()) && isAdmin() &&
+        incoming().societyId == existing().societyId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(societyId) && isAdmin();
+    }
+
+    match /societyRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().requestedByUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().requestedByUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId) && isVerifiedEmail() &&
+        isValidSocietyRequest(incoming()) &&
+        incoming().requestId == requestId &&
+        incoming().requestedByUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && isValidSocietyRequest(incoming()) && isAdmin() &&
+        incoming().requestId == existing().requestId &&
+        incoming().requestedByUid == existing().requestedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(requestId) && isAdmin();
     }
   }
 }

@@ -80,9 +80,15 @@
       "properties": {
         "organizationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "societyId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 180 },
         "type": { "type": "string", "enum": ["housing_society", "apartment_complex", "office", "parking_operator", "fleet_company"] },
-        "address": { "type": "string", "maxLength": 300 },
+        "area": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 16 },
+        "address": { "type": "string", "maxLength": 320 },
+        "registrationNo": { "type": "string", "maxLength": 80 },
         "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -138,6 +144,8 @@
         "ownerId": { "type": "string", "maxLength": 128 },
         "vehicleId": { "type": "string", "maxLength": 128 },
         "organizationId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed", "refunded"] },
         "tagType": { "type": "string", "enum": ["digital", "physical_car", "physical_bike", "fleet", "society"] },
         "status": { "type": "string", "enum": ["reserved", "pending_activation", "active", "temporarily_disabled", "lost", "suspended", "revoked", "transferred"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -349,6 +357,59 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["settingsId", "updatedAt"]
+    },
+    "Society": {
+      "title": "Society",
+      "description": "Verified housing society or organization directory record",
+      "type": "object",
+      "properties": {
+        "societyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "area": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 16 },
+        "address": { "type": "string", "maxLength": 320 },
+        "type": { "type": "string", "enum": ["housing_society", "apartment_complex", "office", "parking_operator", "fleet_company"] },
+        "registrationNo": { "type": "string", "maxLength": 80 },
+        "blocks": { "type": "array" },
+        "parkingZones": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "source": { "type": "string", "enum": ["import", "admin", "request_approved"] },
+        "searchText": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["societyId", "name", "city", "type", "status", "source", "createdAt", "updatedAt"]
+    },
+    "SocietyRequest": {
+      "title": "SocietyRequest",
+      "description": "User-submitted request to add an unlisted society after admin verification",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedByEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "requestedByName": { "type": "string", "maxLength": 120 },
+        "societyName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "area": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "state": { "type": "string", "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 16 },
+        "address": { "type": "string", "maxLength": 320 },
+        "organizationType": { "type": "string", "enum": ["housing_society", "apartment_complex", "office", "parking_operator", "fleet_company"] },
+        "registrationNo": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNotes": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "approvedSocietyId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "requestedByUid", "requestedByEmail", "societyName", "city", "organizationType", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -447,6 +508,14 @@
     "/applicationSettings/{settingsId}": {
       "schema": { "$ref": "#/entities/ApplicationSettings" },
       "description": "Platform pricing, products, and provider configuration"
+    },
+    "/societies/{societyId}": {
+      "schema": { "$ref": "#/entities/Society" },
+      "description": "Verified housing societies directory for autocomplete and onboarding"
+    },
+    "/societyRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/SocietyRequest" },
+      "description": "User requests to add unlisted housing societies after admin verification"
     }
   }
 }

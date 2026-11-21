@@ -54,12 +54,15 @@ interface PushNotificationInput {
   alertId?: string;
   conversationId?: string;
   playSound?: boolean;
+  showPopup?: boolean;
 }
 
 interface NotificationContextValue {
   notifications: LiveNotificationItem[];
   activePopups: LiveNotificationItem[];
   unreadCount: number;
+  activeConversationId: string | null;
+  setActiveConversationId: (conversationId: string | null) => void;
   soundEnabled: boolean;
   soundVolume: number;
   audioUnlocked: boolean;
@@ -93,9 +96,11 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const [orgIds, setOrgIds] = useState<string[]>([]);
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
 
   const soundEnabledRef = useRef(soundEnabled);
   const soundVolumeRef = useRef(soundVolume);
+  const activeConversationIdRef = useRef<string | null>(null);
   const inAppAlertsEnabledRef = useRef(true);
   const emergencyEnabledRef = useRef(true);
 
@@ -106,6 +111,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     soundVolumeRef.current = soundVolume;
   }, [soundVolume]);
+
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
 
   useEffect(() => {
     inAppAlertsEnabledRef.current = privateProfile?.preferences?.inAppAlerts !== false;
@@ -180,20 +189,22 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         return [item, ...prev].slice(0, 40);
       });
 
-      setActivePopups((prev) => {
-        const filtered = prev.filter((p) => p.id !== id);
-        return [item, ...filtered].slice(0, 4);
-      });
+      if (input.showPopup !== false) {
+        setActivePopups((prev) => {
+          const filtered = prev.filter((p) => p.id !== id);
+          return [item, ...filtered].slice(0, 4);
+        });
 
-      const autoCloseMs = input.kind === 'emergency' ? 25000 : 12000;
-      const existingTimer = popupTimersRef.current.get(id);
-      if (existingTimer) clearTimeout(existingTimer);
-      popupTimersRef.current.set(
-        id,
-        setTimeout(() => {
-          dismissPopup(id);
-        }, autoCloseMs)
-      );
+        const autoCloseMs = input.kind === 'emergency' ? 25000 : 12000;
+        const existingTimer = popupTimersRef.current.get(id);
+        if (existingTimer) clearTimeout(existingTimer);
+        popupTimersRef.current.set(
+          id,
+          setTimeout(() => {
+            dismissPopup(id);
+          }, autoCloseMs)
+        );
+      }
 
       if (input.playSound !== false && soundEnabledRef.current) {
         void playNotificationSound(input.kind, soundVolumeRef.current).then((ok) => {
@@ -404,6 +415,22 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
             if (m.senderType !== 'visitor') continue;
             if (!inAppAlertsEnabledRef.current) continue;
 
+            const isChatCurrentlyOpen =
+              typeof window !== 'undefined' &&
+              window.location.pathname === '/dashboard/messages' &&
+              activeConversationIdRef.current === conv.conversationId &&
+              document.visibilityState === 'visible';
+
+            if (isChatCurrentlyOpen) {
+              // Chat window is already open & visible: play sound only, suppress popup
+              if (soundEnabledRef.current) {
+                void playNotificationSound('message', soundVolumeRef.current).then((ok) => {
+                  if (ok) setAudioUnlocked(true);
+                });
+              }
+              continue;
+            }
+
             pushNotification({
               id: `msg_${m.messageId}`,
               kind: 'message',
@@ -414,6 +441,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
               conversationId: conv.conversationId,
               alertId: conv.alertId,
               playSound: true,
+              showPopup: true,
             });
           }
         },
@@ -507,6 +535,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         notifications,
         activePopups,
         unreadCount,
+        activeConversationId,
+        setActiveConversationId,
         soundEnabled,
         soundVolume,
         audioUnlocked,
