@@ -1,0 +1,931 @@
+# MASTER PROJECT INSTRUCTION
+# CARPING — PRODUCTION MIGRATION, SECURITY, PAYMENT GATEWAYS AND FULLY AUTOMATED CI/CD DEPLOYMENT
+
+You are acting as a senior full-stack architect, React developer, Node.js/Express developer, Firebase specialist, DevOps engineer, and application security engineer.
+
+I have an existing full-stack application named **CarPing**.
+
+Your task is to inspect, repair, upgrade where necessary, and prepare my COMPLETE EXISTING APPLICATION for production deployment.
+
+This is an existing application with substantial business logic. I do NOT want a new application or a redesigned version.
+
+You must work with the actual existing source code, preserve all working functionality, and make the required changes directly in the project.
+
+The most important objective is to establish a simple automated production workflow:
+
+I edit code in VS Code → Push to GitHub → GitHub Actions automatically builds and deploys the frontend to Hostinger → Render automatically deploys the backend → CarPing is updated.
+
+I must no longer need to download the GitHub repository, manually build the dist folder for production, open WinSCP, or manually upload files.
+
+==================================================
+1. EXISTING APPLICATION TECHNOLOGY
+==================================================
+
+My project uses:
+
+Frontend:
+- React
+- TypeScript
+- Vite
+- Tailwind CSS
+- React Router
+- Lucide React
+- Motion
+
+Backend:
+- Node.js
+- Express.js
+- TypeScript
+- tsx
+
+Database and authentication:
+- Firebase Authentication
+- Firebase Firestore
+- Firebase Admin SDK
+
+Other integrations:
+- Google Gemini API
+- Razorpay
+- Cashfree
+- Easebuzz
+- Google UPI
+- Email notifications
+- SMS notifications
+- WhatsApp notifications
+- QR code generation
+- Excel/SheetJS functionality
+- PDF generation
+
+Existing project files include:
+
+- public/
+- server/
+- src/
+- server.ts
+- package.json
+- package-lock.json
+- vite.config.ts
+- tsconfig.json
+- firestore.rules
+- firestore.indexes.json
+- firebase-applet-config.json
+- firebase-blueprint.json
+- .env.example
+- README.md
+
+Inspect the actual project structure. Do not assume every referenced file or directory exists.
+
+==================================================
+2. FINAL PRODUCTION ARCHITECTURE
+==================================================
+
+I have Hostinger Premium hosting and do not want to upgrade it.
+
+Use the following deployment architecture.
+
+FRONTEND:
+
+Hosting: Hostinger Premium
+Domain: https://carping.learncraft.in
+Technology: React + Vite
+Deployment method: GitHub Actions + SFTP
+Server directory: public_html/carping/
+
+The frontend must be deployed as static production files.
+
+BACKEND:
+
+Hosting: Render Node.js Web Service
+Custom domain: https://api.carping.learncraft.in
+Technology: Existing Express.js + TypeScript backend
+Deployment method: GitHub-connected Render service with automatic deployment.
+
+DATABASE:
+
+- Existing Firebase project
+- Existing Firestore database
+- Existing Firebase Authentication
+
+PARENT WEBSITE:
+
+https://learncraft.in
+
+This domain runs WordPress.
+
+CRITICAL:
+Never modify, overwrite, migrate, delete or interfere with the parent WordPress installation.
+
+Never deploy CarPing files to public_html root.
+
+Never change the existing WordPress database, configuration, themes, plugins, media or DNS records.
+
+The CarPing frontend must use only its own subdomain document root.
+
+==================================================
+3. COMPLETE PROJECT AUDIT BEFORE CHANGING CODE
+==================================================
+
+First inspect the entire repository.
+
+Inspect:
+
+- package.json
+- package-lock.json
+- server.ts
+- server/api/routes.ts
+- server/api/configuration/
+- server/api/services/
+- server/api/repositories/
+- server/api/providers/
+- src/
+- src/components/
+- src/contexts/
+- src/services/
+- public/
+- vite.config.ts
+- tsconfig.json
+- .env.example
+- firebase-applet-config.json
+- firebase-blueprint.json
+- firestore.rules
+- firestore.indexes.json
+
+Search the complete project for:
+
+- fetch('/api
+- fetch(`/api
+- axios requests
+- relative API calls
+- Firebase configuration
+- Firebase Admin initialization
+- Service account credentials
+- Gemini API keys
+- Payment gateway credentials
+- Webhook secrets
+- Webhook URLs
+- Environment variables
+- Hardcoded localhost URLs
+- window.location.origin
+- Admin authentication
+- Firebase ID token handling
+
+Prepare an internal dependency map of the existing application before modifying files.
+
+Do not assume all frontend API calls are located in PaymentGatewaysManager.tsx.
+
+Do not modify unrelated code unnecessarily.
+
+==================================================
+4. CENTRALIZED FRONTEND API CONFIGURATION
+==================================================
+
+Create a central API configuration/helper.
+
+Production API domain:
+
+https://api.carping.learncraft.in
+
+Production API base URL environment variable:
+
+VITE_API_BASE_URL=https://api.carping.learncraft.in
+
+The variable represents the backend origin only, without an appended /api.
+
+Create a reusable helper that constructs API URLs correctly.
+
+Requirements:
+
+1. In production, all application backend requests must use api.carping.learncraft.in.
+2. Append /api exactly once.
+3. Avoid duplicate /api/api paths.
+4. In local development, preserve the existing integrated Express + Vite setup.
+5. If VITE_API_BASE_URL is absent in production, fail clearly rather than silently sending backend requests to Hostinger.
+6. Preserve all HTTP methods, headers, request bodies and response formats.
+7. Preserve Firebase Authorization Bearer tokens.
+8. Preserve existing error handling and authentication logic.
+9. Use a consistent JSON response parser.
+10. Handle HTML, empty or non-JSON responses safely and show useful errors.
+11. Do not change third-party API calls that are not application backend requests.
+
+Update EVERY backend fetch and API request across the frontend, including:
+
+- Authentication
+- Feature flags
+- Payment gateways
+- Checkout
+- Payment verification
+- QR tag generation
+- QR activation
+- User dashboards
+- Admin functions
+- Notifications
+- Support/contact forms
+- Societies and bulk import
+- Conversations
+- Alerts
+- All other existing features
+
+Do not update only the payment gateway component.
+
+Keep the frontend UI and existing functionality unchanged.
+
+==================================================
+5. EXPRESS BACKEND PRODUCTION CONFIGURATION
+==================================================
+
+Modify server.ts for independent backend hosting on Render.
+
+Requirements:
+
+- Use process.env.PORT with local fallback 3000.
+- Listen on 0.0.0.0.
+- Use NODE_ENV=production on Render.
+- Keep the existing Express router.
+- Preserve app.use('/api', createApiRouter()).
+- Preserve Express JSON middleware.
+- Preserve raw request-body capture used by payment webhooks.
+- Configure CORS.
+- Keep API routing intact.
+- Preserve local development Vite middleware.
+- Do not serve the React application from Render in production because Hostinger serves the frontend separately.
+
+Allowed production frontend origin:
+
+https://carping.learncraft.in
+
+Allowed development origins:
+
+http://localhost:5173
+http://localhost:3000
+
+CORS requirements:
+
+- Allow Authorization.
+- Allow Content-Type.
+- Allow GET, POST, PUT, PATCH, DELETE and OPTIONS.
+- Correctly handle preflight OPTIONS requests.
+- Do not use unrestricted wildcard CORS in production.
+- Reject unexpected origins safely.
+
+Register CORS before API routes.
+
+Preserve the raw-body capture mechanism needed by Razorpay and Cashfree signature verification.
+
+Add proper JSON error handling for unknown API routes.
+
+An unknown /api/* request must return a JSON 404 response, not the frontend HTML document.
+
+Expose the existing health route:
+
+GET /api/health
+
+It should report service status and provide useful non-secret diagnostics.
+
+Never return secret keys, environment variables or service account details in the health response.
+
+==================================================
+6. PACKAGE.JSON AND NODE.JS CONFIGURATION
+==================================================
+
+Inspect the existing package.json and package-lock.json.
+
+Ensure the following commands work:
+
+npm ci
+npm run build
+npm start
+
+Use a Node.js version compatible with the actual Vite, React, TypeScript and backend dependencies.
+
+Pin the same supported Node.js major version for local development, GitHub Actions and Render.
+
+Use npm consistently. Do not introduce Bun or pnpm unless the project requires it.
+
+Important existing dependency considerations:
+
+- Vite 8 requires a compatible newer esbuild version.
+- Do not regress esbuild to an incompatible 0.25.x release.
+- Preserve the working esbuild compatibility configuration.
+- Preserve the npm installation-script approvals required by esbuild and other essential dependencies.
+- Preserve the updated SheetJS package from its official distribution if still required by the project.
+- Inspect and resolve the existing @grpc/grpc-js Firebase dependency vulnerability using a compatible patched version.
+- Keep package-lock.json synchronized with package.json.
+- Do not use npm audit fix --force.
+- Do not downgrade Firebase versions blindly.
+- Do not remove dependencies without inspecting their actual usage.
+
+The existing project uses tsx to execute server.ts.
+
+Ensure production deployment can execute the TypeScript backend reliably.
+
+If tsx is needed in production, move it to production dependencies.
+
+Use an appropriate start command.
+
+For example, where compatible with the inspected project:
+
+npm start → tsx server.ts
+
+Do not assume the example works without verifying the project's configuration.
+
+Ensure Render's production installation includes all required runtime packages.
+
+Do not omit required dependencies through npm ci --omit=dev if the production server depends on development-only packages.
+
+==================================================
+7. FIREBASE SECURITY AND CONFIGURATION
+==================================================
+
+Inspect:
+
+- firebase-applet-config.json
+- firebase-blueprint.json
+- server/api/configuration/firebaseConfig.ts
+- All other Firebase initialization files.
+
+Distinguish between:
+
+A. Public Firebase Web Configuration:
+
+- apiKey
+- authDomain
+- projectId
+- appId
+- messagingSenderId
+
+Preserve the public Firebase configuration where required by the React client.
+
+These values are not equivalent to Firebase Admin private credentials.
+
+B. Private server credentials:
+
+- Firebase Admin service account private_key
+- private_key_id
+- client_secret
+- refresh_token
+- service account JSON credentials
+
+These must NEVER appear in:
+
+- Frontend code
+- Vite build output
+- Public files
+- Public GitHub repositories
+- VITE_ environment variables
+
+If the Admin SDK currently reads credentials from a local file, migrate it safely to Render environment variables.
+
+Support a secure service account JSON environment variable or the existing secure Firebase initialization approach, depending on the actual code.
+
+Handle escaped newline characters in private keys.
+
+Preserve:
+
+- Firebase project ID
+- Firestore database ID
+- Existing collections
+- Existing document paths
+- Authentication providers
+- Existing Firestore security rules
+
+Do not change Firebase data structures or collection names.
+
+Make sure the frontend domain is included in Firebase Authentication authorized domains.
+
+Inspect the Gemini API configuration.
+
+Gemini private keys must only be accessed by the backend and must not be exposed through the Vite frontend bundle.
+
+==================================================
+8. PAYMENT GATEWAY CONFIGURATION MUST BE PRESERVED
+==================================================
+
+This is a critical feature.
+
+Do not redesign, remove or replace the existing payment system.
+
+Existing payment gateways:
+
+1. Razorpay
+2. Cashfree
+3. Easebuzz
+4. Google UPI
+
+Preserve the full PaymentGatewaysManager.tsx functionality.
+
+Preserve:
+
+- Gateway enable/disable controls.
+- Sandbox/live mode.
+- Merchant identifiers.
+- Secret keys.
+- Webhook secrets.
+- Gateway configuration storage.
+- Gateway configuration retrieval.
+- Secret masking.
+- Secret encryption/storage mechanisms.
+- Primary gateway selection.
+- Individual Save buttons.
+- Save All Gateways button.
+- Refresh button.
+- Checkout.
+- Payment verification.
+- Order creation.
+- Payment reconciliation.
+- Admin authentication.
+- Super Admin authorization.
+
+The following endpoints must continue working:
+
+GET /api/admin/payment-gateways
+
+PUT /api/admin/payment-gateways
+
+GET /api/admin/feature-flags
+
+PUT /api/admin/feature-flags
+
+GET /api/health
+
+Preserve all request and response structures.
+
+Ensure API errors are returned as JSON.
+
+Do not expose real payment gateway secrets to the browser.
+
+Do not replace actual payment integration with mock success responses.
+
+Do not enable production gateways without valid credentials.
+
+==================================================
+9. RAZORPAY AND CASHFREE WEBHOOKS
+==================================================
+
+Preserve existing webhook implementations.
+
+Required webhook routes:
+
+POST /api/webhooks/razorpay
+
+POST /api/webhooks/cashfree
+
+Production webhook URLs:
+
+https://api.carping.learncraft.in/api/webhooks/razorpay
+
+https://api.carping.learncraft.in/api/webhooks/cashfree
+
+Preserve:
+
+- Raw request body
+- HMAC verification
+- Signature validation
+- Timestamp verification
+- Payment reconciliation
+- Idempotency
+- Firestore updates
+- Existing webhook secret handling
+- Correct HTTP status codes
+
+Ensure webhook routes are available on the Express backend.
+
+Update displayed webhook endpoint URLs in the frontend to use the configured backend origin, not window.location.origin.
+
+Do not change signature algorithms or webhook payload handling without a demonstrated technical reason.
+
+Document which webhook URLs must be entered in the respective payment gateway dashboards after deployment.
+
+==================================================
+10. RENDER BACKEND DEPLOYMENT
+==================================================
+
+Prepare the existing Express backend for Render.
+
+Connect the same GitHub repository to a Render Node.js Web Service.
+
+Create render.yaml if appropriate.
+
+Use settings compatible with the inspected project:
+
+Runtime: Node.js
+Build command: npm ci && npm run build
+Start command: npm start
+Health check path: /api/health
+Environment: production
+
+Use Render's assigned PORT.
+
+Configure the custom backend domain:
+
+api.carping.learncraft.in
+
+Render deployment requirements:
+
+- Automatic deployment from GitHub main branch.
+- Build on new commits.
+- Restart Express after successful deployment.
+- Preserve environment variables between deployments.
+- Secure secret management.
+- Health checks.
+- Production error logging.
+
+Do not insert any private credentials into render.yaml.
+
+Do not invent environment variable values.
+
+Create deployment documentation listing the exact environment variable names discovered in the existing code.
+
+If Render deployment configuration uses Auto-Deploy, ensure it does not conflict with the GitHub Actions frontend workflow.
+
+==================================================
+11. AUTOMATIC FRONTEND DEPLOYMENT TO HOSTINGER USING GITHUB ACTIONS
+==================================================
+
+THIS IS ONE OF THE MOST IMPORTANT REQUIREMENTS.
+
+I do NOT want manual deployment using WinSCP.
+
+I want the frontend to automatically deploy to Hostinger whenever I push code to GitHub main.
+
+Create:
+
+.github/workflows/deploy-frontend.yml
+
+Workflow triggers:
+
+- push to main
+- workflow_dispatch for manual deployments
+
+The workflow must:
+
+1. Checkout the GitHub repository.
+2. Set up the project's compatible Node.js version.
+3. Set up a consistent npm version.
+4. Install dependencies using npm ci.
+5. Run the actual project type-checking and validation scripts.
+6. Run npm run build.
+7. Use VITE_API_BASE_URL from GitHub Actions repository variables.
+8. Verify that dist/index.html exists.
+9. Verify that the contents of dist are safe for public deployment.
+10. Upload the contents of dist to Hostinger through SFTP.
+11. Report deployment status clearly.
+
+GitHub repository variables:
+
+VITE_API_BASE_URL=https://api.carping.learncraft.in
+
+GitHub Actions repository secrets:
+
+HOSTINGER_SFTP_HOST
+HOSTINGER_SFTP_USERNAME
+HOSTINGER_SFTP_PORT
+HOSTINGER_SFTP_PASSWORD
+HOSTINGER_SFTP_PRIVATE_KEY
+HOSTINGER_DEPLOY_PATH
+HOSTINGER_SFTP_KNOWN_HOSTS (if required by the selected secure SFTP method)
+
+Use either password authentication or SSH private-key authentication, not both simultaneously.
+
+Prefer SSH private-key authentication.
+
+Use Hostinger's actual connection hostname/IP and actual credentials provided by the user.
+
+Hostinger SFTP port is normally 65002, but allow it to be configured through the repository secret.
+
+Do not hardcode connection details in workflow files.
+
+Select a maintained SFTP deployment action or an appropriately secured OpenSSH SFTP implementation.
+
+Pin third-party GitHub Actions to verified immutable commit SHAs rather than using unpinned master or latest references.
+
+Do not disable SSH host key verification.
+
+Document how to obtain and configure the expected SSH host key fingerprint.
+
+DEPLOYMENT TARGET:
+
+The workflow must deploy ONLY the contents of dist into the exact HOSTINGER_DEPLOY_PATH.
+
+Example intended structure:
+
+public_html/
+    WordPress files
+    carping/
+        index.html
+        assets/
+        .htaccess
+
+The workflow must never deploy into public_html root.
+
+Do not assume that public_html/carping is the full absolute remote path. Use the exact path verified from the Hostinger account.
+
+Add a deployment safety check:
+
+- HOSTINGER_DEPLOY_PATH must be configured.
+- It must identify the CarPing subdomain document root.
+- Refuse deployment if the path is public_html root or the parent WordPress website root.
+- Do not allow an empty destination path.
+- Never fall back to an unsafe destination.
+- Never upload source files or node_modules.
+- Never upload .env files.
+- Never upload Firebase Admin credentials.
+- Never upload backend source files.
+
+Avoid destructive mirroring or remote deletion.
+
+Do not automatically delete files from the server.
+
+Only overwrite matching frontend files inside the verified CarPing directory.
+
+Use deployment concurrency control to prevent simultaneous uploads.
+
+The workflow must stop deployment if the build or validation fails.
+
+The GitHub Actions interface must clearly show whether the build and deployment passed or failed.
+
+==================================================
+12. AUTOMATIC BACKEND DEPLOYMENT
+==================================================
+
+Render must be connected to the SAME GitHub repository.
+
+Enable automatic backend deployments on commits pushed to main.
+
+The backend deployment must:
+
+- Install dependencies.
+- Build the project.
+- Start the Express server.
+- Run health checks.
+- Preserve existing environment variables.
+- Report failed deployments in Render.
+
+Do not make the backend depend on the Hostinger frontend upload.
+
+Frontend and backend builds must be independently deployable.
+
+If frontend validation fails, do not publish an unverified frontend build to Hostinger.
+
+Configure the two deployments so the same GitHub push updates both services.
+
+Document the expected behavior if one deployment succeeds while the other fails.
+
+Provide a safe rollback procedure for both services.
+
+==================================================
+13. HOSTINGER CONFIGURATION AND DOMAIN ISOLATION
+==================================================
+
+Hostinger Premium:
+
+Main WordPress domain:
+https://learncraft.in
+
+CarPing frontend:
+https://carping.learncraft.in
+
+CarPing document root:
+The exact existing subdomain document root, currently intended to be public_html/carping/.
+
+Do not change the parent WordPress website.
+
+Create or update the frontend public/.htaccess for Apache SPA routing.
+
+It must:
+
+- Serve existing static files normally.
+- Serve assets normally.
+- Rewrite valid React Router paths to index.html.
+- Avoid intercepting backend requests.
+- Not redirect the parent WordPress domain.
+- Not alter WordPress rewrite rules in the main root.
+
+Add API subdomain:
+
+api.carping.learncraft.in
+
+Document the CNAME setup to point the API subdomain to Render.
+
+Only add the API subdomain DNS record.
+
+Do not modify:
+
+- learncraft.in root records
+- www records
+- WordPress records
+- carping.learncraft.in existing frontend DNS record
+
+Ensure the frontend and API use HTTPS.
+
+==================================================
+14. ENVIRONMENT VARIABLES AND SECRETS
+==================================================
+
+Inspect every process.env and import.meta.env usage across the complete codebase.
+
+Create a complete .env.example.
+
+All values must be placeholders.
+
+Create ENVIRONMENT_VARIABLES.md with a table containing:
+
+- Variable name
+- Purpose
+- Required or optional
+- Where to obtain it
+- Frontend or backend
+- Secret or public
+- Where it must be configured
+
+Frontend variables:
+
+Only public configuration such as:
+
+VITE_API_BASE_URL
+
+Keep the Firebase Web configuration only where required and safe.
+
+Backend variables:
+
+Include the actual environment variable names identified by inspecting the code.
+
+Potential categories:
+
+- NODE_ENV
+- PORT
+- Firebase Admin configuration
+- Gemini API
+- Email notification configuration
+- SMS provider configuration
+- WhatsApp provider configuration
+- Payment gateway configuration
+- Encryption keys
+- Webhook secrets
+- External service credentials
+
+Do not assume these exact names exist. Inspect the actual application code and document the real variable names.
+
+All private credentials must be configured through Render's environment settings.
+
+Never store backend secrets in GitHub repository variables.
+
+Never place secrets in GitHub Actions frontend build variables.
+
+Never use VITE_ prefixes for private credentials.
+
+Check .gitignore to ensure .env and private service account files are excluded.
+
+==================================================
+15. CI/CD WORKFLOW QUALITY AND ERROR HANDLING
+==================================================
+
+Create a reliable production CI/CD implementation.
+
+Requirements:
+
+- GitHub Actions YAML must be valid.
+- Node.js and npm versions must be consistent.
+- package.json and package-lock.json must agree.
+- Build errors must stop deployment.
+- TypeScript errors must be fixed, not hidden.
+- Do not disable TypeScript checking to make workflows pass.
+- Do not suppress security warnings blindly.
+- Do not execute npm audit fix --force.
+- Never deploy a broken build.
+- Retain useful logs.
+- Do not print secrets into GitHub Actions logs.
+- Use deployment concurrency control.
+- Provide clear failure messages.
+- Keep the workflow maintainable.
+
+Add a separate GitHub Actions CI validation workflow if appropriate.
+
+Make sure deployment does not run until the required frontend build validations pass.
+
+==================================================
+16. SECURITY AUDIT AND DEPENDENCY VALIDATION
+==================================================
+
+Inspect the existing security audit findings.
+
+Previously identified problems included:
+
+- @grpc/grpc-js dependency vulnerability.
+- xlsx/Simplified SheetJS vulnerability.
+- Firebase transitive dependency compatibility.
+- esbuild version incompatibility.
+
+Preserve the updated compatible esbuild version.
+
+Preserve the official patched SheetJS distribution if still required.
+
+Resolve remaining dependency vulnerabilities through compatible direct dependency updates or npm overrides where technically safe.
+
+Do not blindly downgrade Firebase.
+
+Do not force upgrade all dependencies.
+
+Do not change working application logic to reduce npm audit warnings.
+
+Run:
+
+npm ls
+npm audit
+npm run lint
+npm run build
+
+Fix legitimate issues and document any remaining issues that require manual review.
+
+Make sure a clean npm ci on the GitHub runner succeeds, including required installation scripts.
+
+==================================================
+17. FIREBASE AUTHENTICATION AND DOMAIN CONFIGURATION
+==================================================
+
+The frontend is moving to:
+
+https://carping.learncraft.in
+
+Preserve existing Firebase Authentication behavior.
+
+Document any necessary Firebase Console authorized-domain changes.
+
+Include:
+
+carping.learncraft.in
+
+Keep localhost development support where required.
+
+Check Google OAuth authorized origins and redirect URIs if the application uses Google sign-in.
+
+Do not modify Firebase production project settings automatically.
+
+Document required manual Firebase Console steps.
+
+==================================================
+18. COMPLETE PAYMENT SYSTEM VERIFICATION
+==================================================
+
+Inspect all payment-related code.
+
+Verify the following:
+
+- Payment gateway configuration page loads.
+- Refresh works.
+- Save individual gateway works.
+- Save All Gateways works.
+- Firebase admin authentication works.
+- Admin role authorization works.
+- Secret keys are masked.
+- Secrets remain stored server-side.
+- Feature flags load.
+- Feature flags save.
+- Checkout endpoint works.
+- Payment verification endpoint works.
+- Webhook URLs use the API domain.
+- Signature verification remains intact.
+
+Verify all existing payment-related routes and do not remove any.
+
+Do not report actual payment success without testing against a real sandbox transaction.
+
+Document a manual sandbox test checklist for each gateway.
+
+==================================================
+19. CREATE COMPLETE DEPLOYMENT DOCUMENTATION
+==================================================
+
+Create these documents:
+
+A. DEPLOYMENT_GUIDE.md
+
+Must cover:
+
+- Complete system architecture.
+- GitHub repository configuration.
+- Render setup.
+- Hostinger setup.
+- SFTP configuration.
+- API subdomain setup.
+- DNS setup.
+- Environment variables.
+- Firebase setup.
+- Payment webhook configuration.
+- Initial deployment.
+- Testing.
+- Troubleshooting.
+- Rollback.
+
+B. GITHUB_DEPLOYMENT_SETUP.md
+
+Must explain:
+
+- Creating the GitHub Actions workflows.
+- Adding repository secrets.
+- Adding repository variables.
+- Hostinger SFTP details.
+- SSH key authentication.
+- Correct deployment directory.
+- Automatic deployment after push.
+- Manual workflow execution.
+- Deployment logs.

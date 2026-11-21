@@ -38,6 +38,7 @@ import {
   updateUserDirect,
   type ManagedUserRecord,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import type { LanguageCode } from '../../types/index.ts';
 
 interface GeneratedCard {
@@ -164,10 +165,10 @@ export function AdminPortalPage() {
   };
 
   useEffect(() => {
-    fetch('/api/health')
+    apiFetch('/api/health')
       .then(async (r) => {
         if (r.ok && isJsonResponse(r)) {
-          const d = (await r.json()) as HealthReport;
+          const d = await parseJsonResponse<HealthReport>(r);
           setHealth(d);
         }
       })
@@ -220,14 +221,14 @@ export function AdminPortalPage() {
       const idToken = await getIdToken();
       if (idToken) {
         try {
-          const res = await fetch('/api/admin/users', {
+          const res = await apiFetch('/api/admin/users', {
             headers: { Authorization: `Bearer ${idToken}` },
           });
           if (isJsonResponse(res)) {
-            const data = (await res.json()) as {
+            const data = await parseJsonResponse<{
               users?: ManagedUserRecord[];
               error?: string;
-            };
+            }>(res);
             if (!res.ok) throw new Error(data.error || 'Failed to load users');
             setManagedUsers(data.users || []);
             return;
@@ -280,7 +281,7 @@ export function AdminPortalPage() {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Sign in required');
 
-      const res = await fetch('/api/admin/tags/bulk-generate', {
+      const res = await apiFetch('/api/admin/tags/bulk-generate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -293,10 +294,10 @@ export function AdminPortalPage() {
       });
 
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           cards?: GeneratedCard[];
           error?: string;
-        };
+        }>(res);
         if (!res.ok) throw new Error(data.error || 'Bulk generation failed');
         setGeneratedCards(data.cards || []);
       } else {
@@ -322,7 +323,7 @@ export function AdminPortalPage() {
     try {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Session expired. Please sign in again.');
-      const res = await fetch('/api/admin/users', {
+      const res = await apiFetch('/api/admin/users', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -337,7 +338,7 @@ export function AdminPortalPage() {
         );
       }
 
-      const data = (await res.json()) as { user?: ManagedUserRecord; error?: string };
+      const data = await parseJsonResponse<{ user?: ManagedUserRecord; error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to add user');
 
       setShowAddModal(false);
@@ -393,7 +394,7 @@ export function AdminPortalPage() {
         ...(editForm.newPassword.trim() ? { newPassword: editForm.newPassword.trim() } : {}),
       };
 
-      const res = await fetch(`/api/admin/users/${encodeURIComponent(editingUser.userId)}`, {
+      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(editingUser.userId)}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -403,11 +404,11 @@ export function AdminPortalPage() {
       });
 
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           success?: boolean;
           passwordChanged?: boolean;
           error?: string;
-        };
+        }>(res);
         if (!res.ok) throw new Error(data.error || 'Failed to update user');
         setUserNotice(
           `Updated ${payload.fullName} (${payload.role})${
@@ -464,17 +465,17 @@ export function AdminPortalPage() {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Session expired.');
 
-      const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUser.userId)}`, {
+      const res = await apiFetch(`/api/admin/users/${encodeURIComponent(targetUser.userId)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${idToken}` },
       });
 
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           success?: boolean;
           authAccountDeleted?: boolean;
           error?: string;
-        };
+        }>(res);
         if (!res.ok) throw new Error(data.error || 'Failed to delete user');
         setUserNotice(
           `Deleted ${targetUser.email || targetUser.fullName}${

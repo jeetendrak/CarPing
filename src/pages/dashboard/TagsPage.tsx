@@ -41,6 +41,7 @@ import {
   toEpochMillis,
   updateTagStatusDirect,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import { DigitalQrPayModal } from '../../components/PaymentGatewayCheckout.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import type { OrderRecord, QrTag, TagStatus, Vehicle, VehicleType } from '../../types/index.ts';
@@ -200,7 +201,7 @@ export function TagsPage() {
       let createdStatus: TagStatus = 'temporarily_disabled';
       let createdPaymentStatus: 'paid' | 'pending' = 'pending';
 
-      const res = await fetch('/api/tags/generate-digital', {
+      const res = await apiFetch('/api/tags/generate-digital', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -210,13 +211,13 @@ export function TagsPage() {
       });
 
       if (isJsonResponse(res)) {
-        const d = (await res.json()) as {
+        const d = await parseJsonResponse<{
           error?: string;
           tagId?: string;
           publicToken?: string;
           status?: TagStatus;
           paymentStatus?: 'paid' | 'pending';
-        };
+        }>(res);
         if (!res.ok) throw new Error(d.error || 'Could not generate Digital QR');
         createdTagId = d.tagId || '';
         createdPublicToken = d.publicToken || '';
@@ -261,7 +262,7 @@ export function TagsPage() {
     const idToken = await getIdToken();
     if (!idToken) throw new Error('Sign in required.');
 
-    const res = await fetch('/api/tags/attach-vehicle', {
+    const res = await apiFetch('/api/tags/attach-vehicle', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -271,11 +272,11 @@ export function TagsPage() {
     });
 
     if (isJsonResponse(res)) {
-      const d = (await res.json()) as {
+      const d = await parseJsonResponse<{
         error?: string;
         status?: TagStatus;
         paymentStatus?: 'paid' | 'pending';
-      };
+      }>(res);
       if (!res.ok) throw new Error(d.error || 'Failed to attach vehicle');
       return {
         status: d.status || 'temporarily_disabled',
@@ -381,7 +382,7 @@ export function TagsPage() {
     const idToken = await getIdToken();
     if (!idToken) throw new Error('Sign in required.');
 
-    const res = await fetch('/api/tags/status', {
+    const res = await apiFetch('/api/tags/status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -391,13 +392,13 @@ export function TagsPage() {
     });
 
     if (isJsonResponse(res)) {
-      const d = (await res.json()) as {
+      const d = await parseJsonResponse<{
         error?: string;
         status?: TagStatus;
         vehicleId?: string | null;
         isPaid?: boolean;
         detachedReason?: 'deleted_vehicle' | 'duplicate_vehicle_tag' | null;
-      };
+      }>(res);
       if (!res.ok) throw new Error(d.error || 'Failed to cancel revoke');
       return {
         status: d.status || 'temporarily_disabled',
@@ -499,7 +500,7 @@ export function TagsPage() {
     try {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Sign in required.');
-      const res = await fetch('/api/tags/status', {
+      const res = await apiFetch('/api/tags/status', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -508,7 +509,7 @@ export function TagsPage() {
         body: JSON.stringify({ tagId: tag.tagId, status }),
       });
       if (isJsonResponse(res)) {
-        const d = (await res.json()) as { error?: string };
+        const d = await parseJsonResponse<{ error?: string }>(res);
         if (!res.ok) throw new Error(d.error || 'Failed to update tag');
         if (status === 'revoked') {
           setConfirmRevokeTagId(null);
@@ -545,12 +546,12 @@ export function TagsPage() {
     try {
       const idToken = await getIdToken();
       if (idToken) {
-        const res = await fetch(`/api/tags/${encodeURIComponent(tag.tagId)}`, {
+        const res = await apiFetch(`/api/tags/${encodeURIComponent(tag.tagId)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${idToken}` },
         });
         if (isJsonResponse(res)) {
-          const d = (await res.json()) as { error?: string };
+          const d = await parseJsonResponse<{ error?: string }>(res);
           if (!res.ok) throw new Error(d.error || 'Failed to delete revoked QR tag');
           setConfirmDeleteTagId(null);
           if (selectedTag?.tagId === tag.tagId) setSelectedTag(null);
@@ -582,13 +583,13 @@ export function TagsPage() {
       let deletedCount = 0;
       for (const t of revokedTags) {
         if (idToken) {
-          const res = await fetch(`/api/tags/${encodeURIComponent(t.tagId)}`, {
+          const res = await apiFetch(`/api/tags/${encodeURIComponent(t.tagId)}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${idToken}` },
           });
           if (isJsonResponse(res)) {
             if (!res.ok) {
-              const d = (await res.json()) as { error?: string };
+              const d = await parseJsonResponse<{ error?: string }>(res);
               throw new Error(d.error || `Failed deleting ${t.tagId}`);
             }
             deletedCount++;

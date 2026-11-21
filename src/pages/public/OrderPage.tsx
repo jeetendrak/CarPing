@@ -10,6 +10,7 @@ import {
   DEFAULT_CATALOG_PRODUCTS,
   isJsonResponse,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import {
   createGatewayOrder,
   fetchAvailablePaymentGateways,
@@ -59,13 +60,13 @@ export function OrderPage() {
   } | null>(null);
 
   useEffect(() => {
-    fetch('/api/catalog')
+    apiFetch('/api/catalog')
       .then(async (r) => {
         if (!r.ok || !isJsonResponse(r)) return;
-        const d = (await r.json()) as {
+        const d = await parseJsonResponse<{
           products?: CatalogProduct[];
           paymentGateways?: PublicPaymentGatewayInfo[];
-        };
+        }>(r);
         if (Array.isArray(d.products) && d.products.length > 0) {
           setProducts(d.products);
         }

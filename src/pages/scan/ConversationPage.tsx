@@ -21,6 +21,7 @@ import {
   sha256HexBrowser,
   toEpochMillis,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 
 interface ChatMessage {
   messageId: string;
@@ -187,13 +188,13 @@ export function ConversationPage() {
   const loadConversation = useCallback(async () => {
     if (!secureToken) return;
     try {
-      const res = await fetch(`/api/conversation/${encodeURIComponent(secureToken)}`);
+      const res = await apiFetch(`/api/conversation/${encodeURIComponent(secureToken)}`);
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           conversation?: ConversationInfo;
           messages?: ChatMessage[];
           error?: string;
-        };
+        }>(res);
         if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
         setConversation(data.conversation || null);
         handleIncomingMessages(data.messages || []);
@@ -282,7 +283,7 @@ export function ConversationPage() {
     setError('');
     try {
       const text = draft.trim().slice(0, 1000);
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/conversation/${encodeURIComponent(secureToken)}/messages`,
         {
           method: 'POST',
@@ -291,7 +292,7 @@ export function ConversationPage() {
         }
       );
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as { error?: string };
+        const data = await parseJsonResponse<{ error?: string }>(res);
         if (!res.ok) throw new Error(data.error || 'Failed to send');
         setDraft('');
         await loadConversation();

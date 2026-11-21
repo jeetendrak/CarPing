@@ -18,6 +18,7 @@ import {
   activatePhysicalTagDirect,
   isJsonResponse,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import type { Vehicle, VehicleType } from '../../types/index.ts';
 
 export function ActivateTagPage() {
@@ -107,7 +108,7 @@ export function ActivateTagPage() {
     try {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Session expired. Please sign in again.');
-      const res = await fetch('/api/tags/activate', {
+      const res = await apiFetch('/api/tags/activate', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -121,11 +122,11 @@ export function ActivateTagPage() {
       });
 
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as {
+        const data = await parseJsonResponse<{
           success?: boolean;
           message?: string;
           error?: string;
-        };
+        }>(res);
         if (!res.ok) throw new Error(data.error || 'Activation failed');
         setSuccessMsg(
           data.message ||

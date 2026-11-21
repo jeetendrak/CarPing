@@ -11,6 +11,7 @@ import {
   generateIdBrowser,
   isJsonResponse,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 
 export function HowItWorksPage() {
   const { t } = useLanguage();
@@ -165,10 +166,10 @@ export function PricingPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    fetch('/api/catalog')
+    apiFetch('/api/catalog')
       .then(async (r) => {
         if (!r.ok || !isJsonResponse(r)) return;
-        const data = (await r.json()) as { products?: CatalogProduct[] };
+        const data = await parseJsonResponse<{ products?: CatalogProduct[] }>(r);
         if (Array.isArray(data.products) && data.products.length > 0) {
           setProducts(data.products);
         }
@@ -328,13 +329,13 @@ export function ContactPage() {
     setSubmitting(true);
     setStatus({});
     try {
-      const res = await fetch('/api/contact', {
+      const res = await apiFetch('/api/contact', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, subject, message }),
       });
       if (isJsonResponse(res)) {
-        const data = (await res.json()) as { ticketId?: string; error?: string };
+        const data = await parseJsonResponse<{ ticketId?: string; error?: string }>(res);
         if (!res.ok) throw new Error(data.error || 'Failed to send inquiry');
         setStatus({
           ok: true,

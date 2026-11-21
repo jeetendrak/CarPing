@@ -29,6 +29,7 @@ import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { FULLSTACK_APP_ORIGIN, isJsonResponse } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import type {
   EmergencyContact,
   HouseholdMember,
@@ -89,7 +90,7 @@ export function FamilyPage() {
     }
 
     try {
-      const res = await fetch('/api/invitations/send-email', {
+      const res = await apiFetch('/api/invitations/send-email', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -111,11 +112,11 @@ export function FamilyPage() {
         };
       }
 
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         success?: boolean;
         error?: string;
         emailResult?: { status?: string; detail?: string };
-      };
+      }>(res);
 
       if (!res.ok) {
         return {

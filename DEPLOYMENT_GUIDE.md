@@ -1,0 +1,144 @@
+# CarPing Split Production Deployment Guide
+
+This guide walks through deploying **CarPing** in a split production architecture while preserving all existing UI, business logic, payment integrations, and Firebase data:
+
+| Component | Host | Production URL | Source Trigger |
+|---|---|---|---|
+| **Frontend (React + Vite Static)** | Hostinger Premium | `https://carping.learncraft.in` | GitHub Actions on push to `main` → `public_html/carping/` |
+| **Backend (Express + TypeScript)** | Render Web Service | `https://api.carping.learncraft.in` | Render auto-deploy on push to `main` (`render.yaml`) |
+| **Database & Auth** | Google Firebase | Project `gen-lang-client-0377207349` | Firestore DB `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b` (`asia-south1`) |
+| **Parent WordPress Site** | Hostinger Premium | `https://learncraft.in` | Isolated in `public_html/` root — **never touched** |
+
+---
+
+## 1. Architecture Overview
+
+- **Frontend (`https://carping.learncraft.in`)**: Built into static assets (`dist/`) and served by Hostinger Apache from `public_html/carping/`. Client-side React Router routes (`/scan/:token`, `/dashboard/*`, `/admin/*`, `/activate-tag`, etc.) are rewritten cleanly to `index.html` by `/public/.htaccess` (copied into `dist/.htaccess`). All API calls use `/src/services/apiClient.ts` targeting `VITE_API_BASE_URL` (`https://api.carping.learncraft.in`).
+- **Backend (`https://api.carping.learncraft.in`)**: Runs `tsx server.ts` on Render (`npm start`), listens on `process.env.PORT` bound to `0.0.0.0`, enforces CORS (`https://carping.learncraft.in`), serves `/api/*` endpoints (with JSON 404/error responses — never HTML), and does **not** serve React `dist/` in production.
+- **Database & Auth (Firebase)**: Continues using the existing Firestore database (`ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b`), `/firestore.rules`, and Firebase Authentication (Email/Password + Google Sign-In).
+
+---
+
+## 2. Step-by-Step Deployment Setup
+
+### Step 1: Push Code to GitHub
+1. Ensure your local changes (including `render.yaml`, `.github/workflows/*`, `public/.htaccess`, `package.json`, `package-lock.json`, `.nvmrc`, and updated `src/` & `server.ts`) are committed and pushed to your GitHub repository's `main` branch.
+
+### Step 2: Provision Render Backend (`api.carping.learncraft.in`)
+1. Log in to **Render Dashboard** → **New + → Blueprint** (or **Web Service** connected to your GitHub repo).
+2. Select your CarPing repository; Render automatically reads `/render.yaml`:
+   - **Runtime:** Node (`22.x` via `package.json` `engines` and `.nvmrc`)
+   - **Branch:** `main` (`autoDeploy: true`)
+   - **Build Command:** `npm ci --omit=dev`
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+3. In Render Service → **Environment**, set the required secrets (see `ENVIRONMENT_VARIABLES.md` for full details):
+   - `NODE_ENV` = `production`
+   - `APP_URL` = `https://carping.learncraft.in`
+   - `CORS_ALLOWED_ORIGINS` = `https://carping.learncraft.in`
+   - `FIREBASE_SERVICE_ACCOUNT_KEY` = Single-line JSON from Firebase Console → Project Settings → Service Accounts
+   - `CARPING_PIN_PEPPER` = Random 32+ byte secret (`openssl rand -hex 32`)
+   - Optional notification/payment env vars (`EMAIL_SMTP_URL`, `EMAIL_FROM`, Razorpay/Cashfree/Easebuzz/Google UPI keys, WhatsApp/SMS/Calling).
+4. Note your Render service hostname (e.g., `carping-api.onrender.com`).
+
+### Step 3: DNS Setup for Subdomains (Do Not Break `learncraft.in`)
+Open your DNS zone manager for `learncraft.in` (Hostinger DNS or Cloudflare):
+1. **Frontend Subdomain (`carping.learncraft.in`)**:
+   - Point `carping` to your Hostinger hosting IP (A record) as configured when creating the subdomain in Hostinger hPanel. **Do not modify** the `@` or `www` records for `learncraft.in`!
+2. **Backend API Subdomain (`api.carping.learncraft.in`)**:
+   - Add a **CNAME** record:
+     - **Name / Host:** `api.carping`
+     - **Target / Points to:** `<your-render-service>.onrender.com` (for example `carping-api.onrender.com`)
+     - **TTL:** Auto / `300` (if using Cloudflare, start with **DNS Only** during SSL issuance).
+   - **Important:** Do **NOT** touch any MX, TXT/SPF/DKIM, or root `@` records for `learncraft.in`.
+3. In Render → Service → **Settings → Custom Domains**, add `api.carping.learncraft.in` and verify the TLS certificate is issued (`Verified`).
+4. Verify Hostinger SSL is active (`https://carping.learncraft.in`) in Hostinger hPanel → **Security → SSL**.
+
+### Step 4: Hostinger Subdomain Folder & WordPress Isolation
+1. In Hostinger hPanel → **Domains → Subdomains**, create **`carping.learncraft.in`** with **Custom Folder** = `public_html/carping` (or `domains/learncraft.in/public_html/carping` depending on your account layout).
+2. Confirm that `public_html/` contains your WordPress site (`wp-config.php`, `wp-content/`, etc.) and remains completely untouched.
+3. Confirm `dist/.htaccess` is deployed inside `public_html/carping/.htaccess` by GitHub Actions so React Router deep links (`/scan/...`, `/dashboard/tags`, `/admin`) resolve to `index.html` cleanly without hitting WordPress's root `.htaccess`.
+
+### Step 5: Configure GitHub Actions & Deploy Frontend
+Follow `/GITHUB_DEPLOYMENT_SETUP.md` to add:
+- **GitHub Variable:** `VITE_API_BASE_URL` = `https://api.carping.learncraft.in`
+- **GitHub Secrets:** `HOSTINGER_SFTP_HOST`, `HOSTINGER_SFTP_USER`, `HOSTINGER_DEPLOY_PATH` (`public_html/carping`), `HOSTINGER_SFTP_KNOWN_HOSTS`, and `HOSTINGER_SFTP_PRIVATE_KEY`.
+
+Push to `main` (or trigger **Run workflow** in GitHub Actions) to build and upload `dist/` to `public_html/carping/`.
+
+---
+
+## 3. Firebase & Google OAuth Production Checklist (Manual Steps)
+
+Do **not** skip these steps or Google Sign-In / Auth will return `auth/unauthorized-domain`:
+
+1. **Firebase Authorized Domains:**
+   - Open [Firebase Console](https://console.firebase.google.com/) → Project **`gen-lang-client-0377207349`** → **Authentication → Settings → Authorized domains**.
+   - Click **Add domain** and add:
+     - `carping.learncraft.in`
+     - *(Optional if verifying backend domain directly)* `api.carping.learncraft.in`
+   - Keep `gen-lang-client-0377207349.firebaseapp.com` and `localhost` listed.
+2. **Firebase Sign-In Providers:**
+   - Under **Authentication → Sign-in method**, confirm **Google** and **Email/Password** are enabled.
+3. **Google Cloud OAuth Client:**
+   - Open [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials) for project `gen-lang-client-0377207349`.
+   - Open OAuth 2.0 Client ID `564389516591-jrapj38gm596qk64onjv1ha4d1thbqoo.apps.googleusercontent.com`.
+   - Ensure **Authorized JavaScript origins** includes:
+     - `https://carping.learncraft.in`
+   - Ensure **Authorized redirect URIs** includes:
+     - `https://gen-lang-client-0377207349.firebaseapp.com/__/auth/handler`
+     - `https://carping.learncraft.in/__/auth/handler` (if custom auth domain is ever used)
+4. **Firestore Rules Deployment:**
+   - Existing `/firestore.rules` remain compatible with the split deployment. If updated later, deploy via `firebase deploy --only firestore:rules`.
+
+---
+
+## 4. Payment Gateways & Webhook Setup + Sandbox Checklist
+
+CarPing supports configuring gateways either via Super Admin UI (**Admin Portal → Payment Gateways**, saved securely in Firestore `serverSecrets/payment_gateways`) or via Render environment variables:
+
+| Gateway | Callback / Webhook Endpoint on Render | Notes |
+|---|---|---|
+| **Razorpay** | `https://api.carping.learncraft.in/api/webhooks/razorpay` | Events: `payment.captured`, `order.paid`, `payment.failed`. Copy Webhook Secret into Admin UI or `RAZORPAY_WEBHOOK_SECRET`. |
+| **Cashfree** | `https://api.carping.learncraft.in/api/webhooks/cashfree` | Copy Client Secret / Webhook Secret into Admin UI or `CASHFREE_WEBHOOK_SECRET`. |
+| **Easebuzz** | Return URLs: `https://carping.learncraft.in/payment/success` and `https://carping.learncraft.in/payment/failed` | Initiates via Express `/api/payments/create-order` using `APP_URL`, verified via `/api/payments/verify`. |
+| **Google Pay / Direct UPI** | Direct UPI QR + UTR / server verify (`/api/payments/verify`) | Configure Merchant VPA (`GOOGLE_UPI_VPA`) and Merchant Name in Admin UI or Render env. |
+
+### Manual Sandbox Verification Checklist (Run Before Switching to Live Keys)
+> Real payment transactions cannot be verified automatically by CI. Run these manual checks in sandbox/test mode:
+- [ ] Enable desired gateway(s) in **Admin Portal → Payment Gateways** using sandbox/test credentials.
+- [ ] Verify `/api/payments/gateways` returns the enabled gateway(s) cleanly from `https://api.carping.learncraft.in`.
+- [ ] Run a test Digital QR activation payment (`₹149`) from `https://carping.learncraft.in/dashboard/tags` for Razorpay / Cashfree / Easebuzz / UPI.
+- [ ] Confirm `/api/payments/verify` returns `200 OK` JSON, invoice is generated in Firestore `orders`, and the Digital QR transitions to `active`.
+- [ ] Send a Razorpay / Cashfree test webhook event to `https://api.carping.learncraft.in/api/webhooks/razorpay` (or `/cashfree`) and confirm `200 OK` JSON response in gateway webhook logs.
+
+---
+
+## 5. Verification, Testing & Split-Deploy Failure Cases
+
+After deploying both Hostinger frontend and Render backend, verify:
+
+1. **Backend Health & 404 Hygiene:**
+   - `curl -i https://api.carping.learncraft.in/api/health` → `200 OK`, `Content-Type: application/json` (must NOT contain secrets).
+   - `curl -i https://api.carping.learncraft.in/` → `200 OK` JSON service notice (must NOT return React HTML).
+   - `curl -i https://api.carping.learncraft.in/api/does-not-exist` → `404` JSON `{ "error": "API endpoint not found" }`.
+2. **CORS Enforcement:**
+   - `curl -i -H "Origin: https://carping.learncraft.in" https://api.carping.learncraft.in/api/health` → includes `Access-Control-Allow-Origin: https://carping.learncraft.in`.
+   - `curl -i -H "Origin: https://evil.example.com" https://api.carping.learncraft.in/api/health` → `403` JSON `{ "error": "CORS origin not allowed" }`.
+3. **Frontend & SPA Routing:**
+   - Open `https://carping.learncraft.in` and hard-refresh deep links (`/login`, `/order`, `/dashboard/tags`, `/admin`) → `200 OK` via `dist/.htaccess` without WordPress 404.
+   - Open `https://learncraft.in` → parent WordPress site still loads normally.
+4. **Split-Deploy Failure Handling:**
+   - If Render backend is temporarily sleeping (free tier) or returning HTTP 502/HTML, `src/services/apiClient.ts` surfaces a structured non-HTML error message instead of crashing `JSON.parse()` with `Unexpected token '<'`.
+   - For always-on production, use Render **Starter** (or higher) plan as specified in `render.yaml` to avoid cold-start delays on webhooks and QR scans.
+
+---
+
+## 6. Troubleshooting & Rollback
+
+- **CORS Error in Browser Console:** Confirm `CORS_ALLOWED_ORIGINS` and `APP_URL` on Render both equal `https://carping.learncraft.in` (exact scheme + host, no trailing slash).
+- **`VITE_API_BASE_URL` Missing / Wrong API Host:** Check GitHub Repository Variables (`VITE_API_BASE_URL=https://api.carping.learncraft.in`) and re-run **Deploy CarPing Frontend to Hostinger**. Note: Hostinger `.htaccess` explicitly returns `404` for `/api/*` so misconfigured requests fail loudly instead of returning `index.html`.
+- **`auth/unauthorized-domain` on Google Sign-In:** Add `carping.learncraft.in` in Firebase Console → Authentication → Settings → Authorized domains.
+- **WordPress or Subdomain 404s:** Verify `public_html/carping/.htaccess` exists and Hostinger subdomain root points to `public_html/carping`.
+- **Rollback Frontend:** In GitHub → **Actions**, re-run the workflow on the previous healthy commit (or `git revert <commit>` and push to `main`).
+- **Rollback Backend:** In Render Dashboard → **Events / Deploys**, click **Rollback to this deploy** on the last healthy deployment (or `git revert` and push to `main`).

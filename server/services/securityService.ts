@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 
-const PIN_PEPPER =
-  process.env.CARPING_PIN_PEPPER || 'carping-default-dev-pepper-change-in-production-32b';
+const DEFAULT_DEV_PEPPER = 'carping-default-dev-pepper-change-in-production-32b';
+const PIN_PEPPER = process.env.CARPING_PIN_PEPPER || DEFAULT_DEV_PEPPER;
+
+export function isUsingDefaultPinPepper(): boolean {
+  return !process.env.CARPING_PIN_PEPPER || PIN_PEPPER === DEFAULT_DEV_PEPPER;
+}
 
 // 32 unambiguous uppercase alphanumeric characters (excludes O, 0, I, 1)
 const PIN_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';

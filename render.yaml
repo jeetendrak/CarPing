@@ -1,0 +1,63 @@
+services:
+  - type: web
+    name: carping-api
+    runtime: node
+    plan: starter
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_URL
+        value: https://carping.learncraft.in
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://carping.learncraft.in
+      - key: FIREBASE_SERVICE_ACCOUNT_KEY
+        sync: false
+      - key: CARPING_PIN_PEPPER
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: CASHFREE_APP_ID
+        sync: false
+      - key: CASHFREE_SECRET_KEY
+        sync: false
+      - key: CASHFREE_WEBHOOK_SECRET
+        sync: false
+      - key: EASEBUZZ_KEY
+        sync: false
+      - key: EASEBUZZ_SALT
+        sync: false
+      - key: GOOGLE_UPI_VPA
+        sync: false
+      - key: GOOGLE_UPI_GATEWAY_KEY
+        sync: false
+      - key: GOOGLE_UPI_MERCHANT_NAME
+        value: CarPing India
+      - key: GOOGLE_UPI_MERCHANT_CODE
+        value: "5999"
+      - key: EMAIL_SMTP_URL
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: WHATSAPP_API_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: SMS_PROVIDER_API_KEY
+        sync: false
+      - key: MASKED_CALLING_PROVIDER
+        sync: false
+      - key: MASKED_CALLING_API_KEY
+        sync: false
+      - key: MASKED_CALLING_RELAY_NUMBER
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

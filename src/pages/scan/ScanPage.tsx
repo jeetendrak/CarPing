@@ -22,6 +22,7 @@ import {
   isJsonResponse,
   sha256HexBrowser,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import type { LanguageCode } from '../../types/index.ts';
 
 interface ScanPayload {
@@ -96,9 +97,9 @@ export function ScanPage() {
     setError('');
     (async () => {
       try {
-        const res = await fetch(`/api/scan/${encodeURIComponent(publicToken)}`);
+        const res = await apiFetch(`/api/scan/${encodeURIComponent(publicToken)}`);
         if (isJsonResponse(res)) {
-          const d = (await res.json()) as ScanPayload & { error?: string };
+          const d = await parseJsonResponse<ScanPayload & { error?: string }>(res);
           if (!res.ok && !d.found) {
             throw new Error(d.message || d.error || 'Tag not found');
           }
@@ -165,7 +166,7 @@ export function ScanPage() {
     try {
       const cat = scanData?.issueCategories?.find((c) => c.label === selectedIssue);
       const urgency = cat?.defaultUrgency || 'medium';
-      const res = await fetch(`/api/scan/${encodeURIComponent(publicToken)}/alert`, {
+      const res = await apiFetch(`/api/scan/${encodeURIComponent(publicToken)}/alert`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -178,7 +179,20 @@ export function ScanPage() {
         }),
       });
       if (isJsonResponse(res)) {
-        const data = await res.json();
+        const data = await parseJsonResponse<{
+          referenceId: string;
+          issueCategory: string;
+          submittedAt: string;
+          conversationToken: string;
+          conversationUrl: string;
+          notificationStatus: {
+            inApp: { status: string; detail: string };
+            email: { status: string; detail: string; mode: string };
+            whatsapp: { status: string; detail: string; mode: string };
+            sms: { status: string; detail: string; mode: string };
+          };
+          error?: string;
+        }>(res);
         if (!res.ok) throw new Error(data.error || 'Could not submit alert');
         setSubmitted(data);
         return;
@@ -314,7 +328,7 @@ export function ScanPage() {
     e.preventDefault();
     setCallStatus('');
     try {
-      const res = await fetch('/api/call-request', {
+      const res = await apiFetch('/api/call-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -323,7 +337,7 @@ export function ScanPage() {
           consent: callConsent,
         }),
       });
-      const d = (await res.json()) as { message?: string; error?: string };
+      const d = await parseJsonResponse<{ message?: string; error?: string }>(res);
       if (!res.ok) throw new Error(d.error || 'Call unavailable');
       setCallStatus(d.message || 'Call initiated');
     } catch (err) {

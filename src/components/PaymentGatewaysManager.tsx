@@ -14,6 +14,11 @@ import {
   Webhook,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.tsx';
+import {
+  apiFetch,
+  buildBackendEndpointUrl,
+  parseJsonResponse,
+} from '../services/apiClient.ts';
 import type {
   AdminPaymentGatewayConfig,
   PaymentGatewayId,
@@ -56,13 +61,13 @@ export const PaymentGatewaysManager: React.FC = () => {
     try {
       const token = await getIdToken();
       if (!token) throw new Error('Authentication required');
-      const res = await fetch('/api/admin/payment-gateways', {
+      const res = await apiFetch('/api/admin/payment-gateways', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         gateways?: AdminPaymentGatewayConfig[];
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.gateways) {
         throw new Error(data.error || 'Failed to load payment gateway configurations');
       }
@@ -145,7 +150,7 @@ export const PaymentGatewaysManager: React.FC = () => {
     try {
       const token = await getIdToken();
       if (!token) throw new Error('Authentication required');
-      const res = await fetch('/api/admin/payment-gateways', {
+      const res = await apiFetch('/api/admin/payment-gateways', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -153,10 +158,10 @@ export const PaymentGatewaysManager: React.FC = () => {
         },
         body: JSON.stringify({ gateways: [payload] }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         gateways?: AdminPaymentGatewayConfig[];
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.gateways) {
         throw new Error(data.error || 'Failed to save gateway configuration');
       }
@@ -193,7 +198,7 @@ export const PaymentGatewaysManager: React.FC = () => {
       const payloadList = gateways
         .map((g) => buildUpdatePayload(g.gatewayId))
         .filter(Boolean);
-      const res = await fetch('/api/admin/payment-gateways', {
+      const res = await apiFetch('/api/admin/payment-gateways', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -201,10 +206,10 @@ export const PaymentGatewaysManager: React.FC = () => {
         },
         body: JSON.stringify({ gateways: payloadList }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         gateways?: AdminPaymentGatewayConfig[];
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.gateways) {
         throw new Error(data.error || 'Failed to save all gateway configurations');
       }
@@ -545,8 +550,7 @@ export const PaymentGatewaysManager: React.FC = () => {
                         <p className="mt-1 text-[11px] text-slate-500">
                           Endpoint:{' '}
                           <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">
-                            {typeof window !== 'undefined' ? window.location.origin : ''}
-                            {gw.webhookPath}
+                            {buildBackendEndpointUrl(gw.webhookPath)}
                           </code>
                         </p>
                       )}

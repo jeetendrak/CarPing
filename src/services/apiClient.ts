@@ -1,0 +1,150 @@
+const RAW_CONFIGURED_API_BASE =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+    ? String(import.meta.env.VITE_API_BASE_URL)
+    : '';
+
+const IS_PRODUCTION =
+  typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
+
+export function normalizeApiBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  const withoutTrailingSlash = trimmed.replace(/\/+$/, '');
+  const withoutTrailingApi = withoutTrailingSlash.replace(/\/api$/i, '');
+  if (!/^https?:\/\//i.test(withoutTrailingApi)) {
+    return '';
+  }
+  return withoutTrailingApi;
+}
+
+const RESOLVED_API_ORIGIN = normalizeApiBaseUrl(RAW_CONFIGURED_API_BASE);
+
+export function normalizeApiPath(path: string): string {
+  const trimmed = path.trim();
+  if (!trimmed) return '/api';
+  const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (withLeadingSlash === '/api' || withLeadingSlash.startsWith('/api/')) {
+    return withLeadingSlash.replace(/^\/api\/api(\/|$)/, '/api$1');
+  }
+  return `/api${withLeadingSlash}`;
+}
+
+export function getApiOrigin(): string {
+  if (RESOLVED_API_ORIGIN) {
+    return RESOLVED_API_ORIGIN;
+  }
+  if (IS_PRODUCTION) {
+    throw new Error(
+      'Backend API URL is not configured (VITE_API_BASE_URL is missing in this production build).'
+    );
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return 'http://localhost:3000';
+}
+
+export function getConfiguredApiOriginOrEmpty(): string {
+  if (RESOLVED_API_ORIGIN) return RESOLVED_API_ORIGIN;
+  if (!IS_PRODUCTION && typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
+  return '';
+}
+
+export function buildApiUrl(path: string): string {
+  const normalizedPath = normalizeApiPath(path);
+  if (RESOLVED_API_ORIGIN) {
+    return `${RESOLVED_API_ORIGIN}${normalizedPath}`;
+  }
+  if (IS_PRODUCTION) {
+    throw new Error(
+      'Backend API URL is not configured. Set VITE_API_BASE_URL (e.g. https://api.carping.learncraft.in) before building for production.'
+    );
+  }
+  return normalizedPath;
+}
+
+export function buildBackendEndpointUrl(path: string): string {
+  const normalizedPath = normalizeApiPath(path);
+  const origin = getConfiguredApiOriginOrEmpty();
+  return origin ? `${origin}${normalizedPath}` : normalizedPath;
+}
+
+export function isJsonResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('application/json') || ct.includes('+json');
+}
+
+export class NonJsonApiResponseError extends Error {
+  status: number;
+  contentType: string;
+
+  constructor(status: number, contentType: string, message?: string) {
+    super(
+      message ||
+        `Expected JSON from CarPing API (HTTP ${status}, content-type: ${contentType || 'unknown'}).`
+    );
+    this.name = 'NonJsonApiResponseError';
+    this.status = status;
+    this.contentType = contentType;
+  }
+}
+
+export async function parseJsonResponse<T = Record<string, unknown>>(
+  res: Response
+): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text();
+
+  if (!rawText.trim()) {
+    if (!res.ok) {
+      throw new Error(`API request failed with HTTP ${res.status} and an empty response body.`);
+    }
+    return {} as T;
+  }
+
+  const trimmed = rawText.trim();
+  const looksLikeHtml =
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<html') ||
+    contentType.includes('text/html');
+
+  if (looksLikeHtml || !isJsonResponse(res)) {
+    try {
+      return JSON.parse(trimmed) as T;
+    } catch {
+      throw new NonJsonApiResponseError(
+        res.status,
+        contentType,
+        looksLikeHtml
+          ? `Received an HTML page instead of API JSON (HTTP ${res.status}). Check that VITE_API_BASE_URL points to the CarPing Express backend.`
+          : `Unexpected non-JSON response from API (HTTP ${res.status}).`
+      );
+    }
+  }
+
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(`Malformed JSON received from CarPing API (HTTP ${res.status}).`);
+  }
+}
+
+export async function apiFetch(
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const url = buildApiUrl(path);
+  return fetch(url, init);
+}
+
+export async function apiJson<T = Record<string, unknown>>(
+  path: string,
+  init?: RequestInit
+): Promise<{ res: Response; data: T }> {
+  const res = await apiFetch(path, init);
+  const data = await parseJsonResponse<T>(res);
+  return { res, data };
+}

@@ -33,6 +33,7 @@ import { useAuth } from '../../contexts/AuthContext.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { FULLSTACK_APP_ORIGIN, isJsonResponse } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import {
   filterSocietiesLocal,
   listActiveSocietiesDirect,
@@ -226,14 +227,14 @@ export function OrganizationDashboardPage() {
             if (pinQ) params.set('pincode', pinQ);
             params.set('limit', '12');
 
-            const res = await fetch(`/api/societies/search?${params.toString()}`, {
+            const res = await apiFetch(`/api/societies/search?${params.toString()}`, {
               headers: { Authorization: `Bearer ${idToken}` },
             });
             if (isJsonResponse(res) && res.ok) {
-              const data = (await res.json()) as {
+              const data = await parseJsonResponse<{
                 societies?: SocietyDirectoryEntry[];
                 totalCount?: number;
-              };
+              }>(res);
               setSuggestions(data.societies || []);
               if (typeof data.totalCount === 'number') {
                 setTotalDirectoryCount(data.totalCount);
@@ -422,7 +423,7 @@ export function OrganizationDashboardPage() {
       let handled = false;
       if (idToken) {
         try {
-          const res = await fetch('/api/societies/request', {
+          const res = await apiFetch('/api/societies/request', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -441,11 +442,11 @@ export function OrganizationDashboardPage() {
             }),
           });
           if (isJsonResponse(res)) {
-            const data = (await res.json()) as {
+            const data = await parseJsonResponse<{
               error?: string;
               message?: string;
               emailResult?: { status?: string; detail?: string };
-            };
+            }>(res);
             if (!res.ok) throw new Error(data.error || 'Failed to send request to Administrator');
             setStatusMsg(
               `${data.message || 'Society request submitted.'} ${data.emailResult?.detail ? `(${data.emailResult.detail})` : ''}`
@@ -499,7 +500,7 @@ export function OrganizationDashboardPage() {
     const idToken = await getIdToken();
     if (!idToken) return `Invited ${params.recipientEmail} (sign in again to dispatch email).`;
     try {
-      const res = await fetch('/api/invitations/send-email', {
+      const res = await apiFetch('/api/invitations/send-email', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -516,10 +517,10 @@ export function OrganizationDashboardPage() {
       if (!isJsonResponse(res)) {
         return `Saved invite for ${params.recipientEmail}. Automated email dispatch requires ${FULLSTACK_APP_ORIGIN}/organization/dashboard.`;
       }
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         error?: string;
         emailResult?: { detail?: string };
-      };
+      }>(res);
       if (!res.ok) {
         return `Saved invite for ${params.recipientEmail}, but email delivery failed: ${data.error || data.emailResult?.detail || 'SMTP error'}`;
       }

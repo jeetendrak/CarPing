@@ -3248,7 +3248,8 @@ export function createApiRouter() {
         const hash = crypto.createHash('sha512').update(hashString).digest('hex');
         const origin =
           (typeof req.headers.origin === 'string' && req.headers.origin) ||
-          'https://carping.in';
+          (process.env.APP_URL || '').replace(/\/+$/, '') ||
+          'https://carping.learncraft.in';
         const bodyParams = new URLSearchParams({
           key: gwConfig.primaryId,
           txnid: orderId,

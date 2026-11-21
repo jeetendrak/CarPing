@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext.tsx';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db } from '../../services/firebase.ts';
 import { createDigitalTagDirect, isJsonResponse } from '../../services/tagFallback.ts';
+import { apiFetch } from '../../services/apiClient.ts';
 import type { LanguageCode, Vehicle, VehicleType } from '../../types/index.ts';
 
 function GoogleLogo({ className = 'h-5 w-5' }: { className?: string }) {
@@ -363,7 +364,7 @@ export function RegisterPage() {
           const idToken = await getIdToken();
           let handled = false;
           if (idToken) {
-            const res = await fetch('/api/tags/generate-digital', {
+            const res = await apiFetch('/api/tags/generate-digital', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

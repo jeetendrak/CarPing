@@ -34,6 +34,7 @@ import {
   isJsonResponse,
   toEpochMillis,
 } from '../../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import { DigitalQrPayModal } from '../../components/PaymentGatewayCheckout.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import type { OrderRecord, QrTag, Vehicle, VehicleType } from '../../types/index.ts';
@@ -118,7 +119,7 @@ export function VehiclesPage() {
     const idToken = await getIdToken();
     if (!idToken) throw new Error('Please sign in again.');
 
-    const res = await fetch('/api/tags/generate-digital', {
+    const res = await apiFetch('/api/tags/generate-digital', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -128,12 +129,12 @@ export function VehiclesPage() {
     });
 
     if (isJsonResponse(res)) {
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         error?: string;
         tagId?: string;
         status?: string;
         paymentStatus?: string;
-      };
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Could not generate Digital QR');
       return {
         tagId: data.tagId || '',
@@ -277,16 +278,16 @@ export function VehiclesPage() {
     try {
       const idToken = await getIdToken();
       if (idToken) {
-        const res = await fetch(`/api/vehicles/${encodeURIComponent(vehicle.vehicleId)}`, {
+        const res = await apiFetch(`/api/vehicles/${encodeURIComponent(vehicle.vehicleId)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${idToken}` },
         });
         if (isJsonResponse(res)) {
-          const data = (await res.json()) as {
+          const data = await parseJsonResponse<{
             error?: string;
             revokedTags?: number;
             deletedTags?: number;
-          };
+          }>(res);
           if (!res.ok) throw new Error(data.error || 'Failed to delete vehicle');
           setConfirmDeleteId(null);
           const extra =

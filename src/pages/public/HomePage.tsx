@@ -21,7 +21,7 @@ export function HomePage() {
   const sampleScanUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/activate-tag`
-      : 'https://carping.in/activate-tag';
+      : 'https://carping.learncraft.in/activate-tag';
 
   return (
     <PublicLayout>

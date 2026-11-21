@@ -24,6 +24,7 @@ import {
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../services/firebase.ts';
 import { isJsonResponse } from '../services/tagFallback.ts';
+import { apiFetch, parseJsonResponse } from '../services/apiClient.ts';
 import {
   bulkImportSocietiesDirect,
   downloadSocietySampleTemplate,
@@ -158,14 +159,14 @@ export function SocietyDirectoryManager({
       const idToken = await getIdToken();
       if (idToken) {
         try {
-          const res = await fetch('/api/admin/societies', {
+          const res = await apiFetch('/api/admin/societies', {
             headers: { Authorization: `Bearer ${idToken}` },
           });
           if (isJsonResponse(res)) {
-            const data = (await res.json()) as {
+            const data = await parseJsonResponse<{
               societies?: SocietyDirectoryEntry[];
               error?: string;
-            };
+            }>(res);
             if (!res.ok) throw new Error(data.error || 'Failed to load societies');
             setSocieties(data.societies || []);
             return;
@@ -215,7 +216,7 @@ export function SocietyDirectoryManager({
     try {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Authentication required.');
-      const res = await fetch('/api/admin/societies/seed-pune', {
+      const res = await apiFetch('/api/admin/societies/seed-pune', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -223,12 +224,12 @@ export function SocietyDirectoryManager({
         },
         body: JSON.stringify({ overwrite: false }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         insertedCount?: number;
         skippedExistingCount?: number;
         totalDirectoryCount?: number;
         error?: string;
-      };
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to sync Pune master directory.');
       setNotice(
         `Pune Master Directory synced: ${data.insertedCount || 0} new societies added (${data.skippedExistingCount || 0} existing preserved, total ${data.totalDirectoryCount || 0}).`
@@ -280,7 +281,7 @@ export function SocietyDirectoryManager({
     try {
       const idToken = await getIdToken();
       if (!idToken) throw new Error('Authentication required.');
-      const res = await fetch('/api/admin/societies/fetch-pincode', {
+      const res = await apiFetch('/api/admin/societies/fetch-pincode', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -288,11 +289,11 @@ export function SocietyDirectoryManager({
         },
         body: JSON.stringify({ pincodes: parsedRequests, save: true }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         totalNewlyImported?: number;
         summaries?: PincodeFetchSummary[];
         error?: string;
-      };
+      }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to fetch societies for pincodes.');
       setPincodeSummaries(data.summaries || []);
       setNotice(
@@ -352,7 +353,7 @@ export function SocietyDirectoryManager({
         let handledByApi = false;
         if (idToken) {
           try {
-            const res = await fetch('/api/admin/societies/bulk-import', {
+            const res = await apiFetch('/api/admin/societies/bulk-import', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -361,7 +362,7 @@ export function SocietyDirectoryManager({
               body: JSON.stringify({ rows: chunk }),
             });
             if (isJsonResponse(res)) {
-              const data = (await res.json()) as { importedCount?: number; error?: string };
+              const data = await parseJsonResponse<{ importedCount?: number; error?: string }>(res);
               if (!res.ok) throw new Error(data.error || 'Bulk import failed');
               totalImported += Number(data.importedCount || chunk.length);
               handledByApi = true;
@@ -419,7 +420,7 @@ export function SocietyDirectoryManager({
       let handled = false;
       if (idToken) {
         try {
-          const res = await fetch('/api/admin/societies', {
+          const res = await apiFetch('/api/admin/societies', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -439,7 +440,7 @@ export function SocietyDirectoryManager({
             }),
           });
           if (isJsonResponse(res)) {
-            const data = (await res.json()) as { error?: string };
+            const data = await parseJsonResponse<{ error?: string }>(res);
             if (!res.ok) throw new Error(data.error || 'Failed to add society');
             handled = true;
           }
@@ -562,7 +563,7 @@ export function SocietyDirectoryManager({
       let handled = false;
       if (idToken) {
         try {
-          const res = await fetch(
+          const res = await apiFetch(
             `/api/admin/societies/${encodeURIComponent(editingSociety.societyId)}`,
             {
               method: 'PATCH',
@@ -574,7 +575,7 @@ export function SocietyDirectoryManager({
             }
           );
           if (isJsonResponse(res)) {
-            const data = (await res.json()) as { error?: string };
+            const data = await parseJsonResponse<{ error?: string }>(res);
             if (!res.ok) throw new Error(data.error || 'Failed to update society');
             handled = true;
           }
@@ -610,13 +611,13 @@ export function SocietyDirectoryManager({
       let handled = false;
       if (idToken) {
         try {
-          const res = await fetch(`/api/admin/societies/${encodeURIComponent(societyId)}`, {
+          const res = await apiFetch(`/api/admin/societies/${encodeURIComponent(societyId)}`, {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${idToken}` },
           });
           if (isJsonResponse(res)) {
             if (!res.ok) {
-              const d = (await res.json()) as { error?: string };
+              const d = await parseJsonResponse<{ error?: string }>(res);
               throw new Error(d.error || 'Delete failed');
             }
             handled = true;
@@ -681,7 +682,7 @@ export function SocietyDirectoryManager({
       let handled = false;
       if (idToken) {
         try {
-          const res = await fetch(
+          const res = await apiFetch(
             `/api/admin/society-requests/${encodeURIComponent(req.requestId)}/review`,
             {
               method: 'POST',
@@ -697,7 +698,7 @@ export function SocietyDirectoryManager({
             }
           );
           if (isJsonResponse(res)) {
-            const data = (await res.json()) as { error?: string };
+            const data = await parseJsonResponse<{ error?: string }>(res);
             if (!res.ok) throw new Error(data.error || 'Failed to review request');
             handled = true;
           }

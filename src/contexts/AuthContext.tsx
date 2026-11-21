@@ -18,10 +18,8 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../services/firebase.ts';
-import {
-  BOOTSTRAPPED_SUPERADMIN_EMAIL,
-  isJsonResponse,
-} from '../services/tagFallback.ts';
+import { apiFetch, isJsonResponse, parseJsonResponse } from '../services/apiClient.ts';
+import { BOOTSTRAPPED_SUPERADMIN_EMAIL } from '../services/tagFallback.ts';
 import type { CarPingUser, LanguageCode, PrivateProfile } from '../types/index.ts';
 
 interface AuthContextValue {
@@ -69,7 +67,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       let syncedViaApi = false;
 
       try {
-        const syncRes = await fetch('/api/auth/sync-session', {
+        const syncRes = await apiFetch('/api/auth/sync-session', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -77,10 +75,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           },
         });
         if (syncRes.ok && isJsonResponse(syncRes)) {
-          const syncData = (await syncRes.json()) as {
+          const syncData = await parseJsonResponse<{
             isAdmin?: boolean;
             isSuperAdmin?: boolean;
-          };
+          }>(syncRes);
           resolvedAdmin = Boolean(syncData.isAdmin);
           resolvedSuperAdmin = Boolean(syncData.isSuperAdmin);
           syncedViaApi = true;

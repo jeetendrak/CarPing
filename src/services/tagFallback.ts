@@ -21,9 +21,11 @@ import type {
   Vehicle,
 } from '../types/index.ts';
 
+import { isJsonResponse } from './apiClient.ts';
+export { isJsonResponse };
+
 export const BOOTSTRAPPED_SUPERADMIN_EMAIL = 'jeetendrakulkarni1@gmail.com';
-export const FULLSTACK_APP_ORIGIN =
-  'https://ais-pre-afdz32ocs5q7usdhblfxhf-524725949419.asia-southeast1.run.app';
+export const FULLSTACK_APP_ORIGIN = 'https://carping.learncraft.in';
 
 export const DEFAULT_CATALOG_PRODUCTS: CatalogProduct[] = [
   {
@@ -217,10 +219,6 @@ export function formatTimestampDisplay(val: unknown): string {
   }).format(new Date(ms));
 }
 
-export function isJsonResponse(res: Response): boolean {
-  const ct = res.headers.get('content-type') || '';
-  return ct.includes('application/json');
-}
 
 export function normalizePinBrowser(pin: string): string {
   return pin.replace(/[^A-Za-z0-9]/g, '').toUpperCase();

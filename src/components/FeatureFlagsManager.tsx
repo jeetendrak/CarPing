@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.tsx';
 import { useFeatureFlags } from '../contexts/FeatureFlagsContext.tsx';
+import { apiFetch, parseJsonResponse } from '../services/apiClient.ts';
 import type { FeatureFlagKey, FeatureFlagsConfig } from '../types/index.ts';
 
 interface FlagCatalogItem {
@@ -42,14 +43,14 @@ export const FeatureFlagsManager: React.FC = () => {
     try {
       const token = await getIdToken();
       if (!token) throw new Error('Authentication required');
-      const res = await fetch('/api/admin/feature-flags', {
+      const res = await apiFetch('/api/admin/feature-flags', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         flags?: FeatureFlagsConfig;
         catalog?: FlagCatalogItem[];
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.flags) {
         throw new Error(data.error || 'Failed to load feature flags');
       }
@@ -89,7 +90,7 @@ export const FeatureFlagsManager: React.FC = () => {
     try {
       const token = await getIdToken();
       if (!token) throw new Error('Authentication required');
-      const res = await fetch('/api/admin/feature-flags', {
+      const res = await apiFetch('/api/admin/feature-flags', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -97,10 +98,10 @@ export const FeatureFlagsManager: React.FC = () => {
         },
         body: JSON.stringify({ flags: draft }),
       });
-      const data = (await res.json()) as {
+      const data = await parseJsonResponse<{
         flags?: FeatureFlagsConfig;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.flags) {
         throw new Error(data.error || 'Failed to save feature flags');
       }

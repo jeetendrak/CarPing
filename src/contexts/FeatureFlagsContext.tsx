@@ -7,7 +7,7 @@ import React, {
 } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/firebase.ts';
-import { isJsonResponse } from '../services/tagFallback.ts';
+import { apiFetch, isJsonResponse, parseJsonResponse } from '../services/apiClient.ts';
 import type { FeatureFlagKey, FeatureFlagsConfig } from '../types/index.ts';
 
 export const DEFAULT_CLIENT_FEATURE_FLAGS: FeatureFlagsConfig = {
@@ -62,9 +62,9 @@ export function FeatureFlagsProvider({ children }: { children: React.ReactNode }
 
   const refreshFlags = useCallback(async () => {
     try {
-      const res = await fetch('/api/feature-flags');
+      const res = await apiFetch('/api/feature-flags');
       if (res.ok && isJsonResponse(res)) {
-        const data = (await res.json()) as { flags?: unknown };
+        const data = await parseJsonResponse<{ flags?: unknown }>(res);
         setFlags(mergeFlagsPayload(data.flags ?? data));
       }
     } catch {

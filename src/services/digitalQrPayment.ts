@@ -1,5 +1,11 @@
 import type { PaymentGatewayId, PublicPaymentGatewayInfo } from '../types/index.ts';
-import { FULLSTACK_APP_ORIGIN, isJsonResponse } from './tagFallback.ts';
+import {
+  apiFetch,
+  isJsonResponse,
+  NonJsonApiResponseError,
+  parseJsonResponse,
+} from './apiClient.ts';
+import { FULLSTACK_APP_ORIGIN } from './tagFallback.ts';
 
 interface RazorpayPaymentSuccess {
   razorpay_payment_id: string;
@@ -127,14 +133,14 @@ export async function fetchAvailablePaymentGateways(): Promise<{
   gateways: PublicPaymentGatewayInfo[];
   devTestCheckoutAvailable: boolean;
 }> {
-  const res = await fetch('/api/payments/gateways');
+  const res = await apiFetch('/api/payments/gateways');
   if (!res.ok || !isJsonResponse(res)) {
     return { gateways: [], devTestCheckoutAvailable: false };
   }
-  const data = (await res.json()) as {
+  const data = await parseJsonResponse<{
     gateways?: PublicPaymentGatewayInfo[];
     devTestCheckoutAvailable?: boolean;
-  };
+  }>(res);
   return {
     gateways: Array.isArray(data.gateways) ? data.gateways : [],
     devTestCheckoutAvailable: Boolean(data.devTestCheckoutAvailable),
@@ -154,7 +160,7 @@ export async function createGatewayOrder(params: {
     throw new Error('Authentication session expired. Please sign in again.');
   }
 
-  const createRes = await fetch('/api/orders/checkout', {
+  const createRes = await apiFetch('/api/orders/checkout', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -172,13 +178,18 @@ export async function createGatewayOrder(params: {
     }),
   });
 
-  if (!isJsonResponse(createRes)) {
-    throw new Error(
-      `Payment checkout requires the full-stack server API. Complete payment on ${FULLSTACK_APP_ORIGIN}`
-    );
+  let data: CheckoutOrderResponse & { error?: string };
+  try {
+    data = await parseJsonResponse<CheckoutOrderResponse & { error?: string }>(createRes);
+  } catch (err) {
+    if (err instanceof NonJsonApiResponseError) {
+      throw new Error(
+        `Payment checkout requires the CarPing API backend. Verify VITE_API_BASE_URL and ${FULLSTACK_APP_ORIGIN}.`
+      );
+    }
+    throw err;
   }
 
-  const data = (await createRes.json()) as CheckoutOrderResponse & { error?: string };
   if (!createRes.ok || !data.orderId) {
     throw new Error(data.error || 'Could not initiate payment order.');
   }
@@ -196,7 +207,7 @@ export async function verifyGatewayPayment(params: {
     throw new Error('Authentication session expired. Please sign in again.');
   }
 
-  const verifyRes = await fetch('/api/payments/verify', {
+  const verifyRes = await apiFetch('/api/payments/verify', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -205,13 +216,7 @@ export async function verifyGatewayPayment(params: {
     body: JSON.stringify(params.payload),
   });
 
-  if (!isJsonResponse(verifyRes)) {
-    throw new Error(
-      `Payment verification endpoint unavailable on static hosting. Complete checkout via ${FULLSTACK_APP_ORIGIN}`
-    );
-  }
-
-  const verifyData = (await verifyRes.json()) as {
+  let verifyData: {
     success?: boolean;
     orderId?: string;
     paymentId?: string;
@@ -219,6 +224,17 @@ export async function verifyGatewayPayment(params: {
     provisionedTags?: VerifiedPaymentResult['provisionedTags'];
     error?: string;
   };
+  try {
+    verifyData = await parseJsonResponse(verifyRes);
+  } catch (err) {
+    if (err instanceof NonJsonApiResponseError) {
+      throw new Error(
+        `Payment verification endpoint returned non-JSON response. Check API backend for ${FULLSTACK_APP_ORIGIN}.`
+      );
+    }
+    throw err;
+  }
+
   if (!verifyRes.ok) {
     throw new Error(verifyData.error || 'Payment verification failed.');
   }

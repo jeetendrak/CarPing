@@ -1,0 +1,165 @@
+name: Deploy CarPing Frontend to Hostinger
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-frontend-hostinger
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy Static Frontend (carping.learncraft.in)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Validate deployment configuration & protect WordPress root
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
+          HOSTINGER_SFTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
+          HOSTINGER_DEPLOY_PATH: ${{ secrets.HOSTINGER_DEPLOY_PATH }}
+          HOSTINGER_SFTP_KNOWN_HOSTS: ${{ secrets.HOSTINGER_SFTP_KNOWN_HOSTS }}
+          HAS_PRIVATE_KEY: ${{ secrets.HOSTINGER_SFTP_PRIVATE_KEY != '' }}
+          HAS_PASSWORD: ${{ secrets.HOSTINGER_SFTP_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${VITE_API_BASE_URL:-}" ]]; then
+            echo "::error::Missing repository variable VITE_API_BASE_URL (expected e.g. https://api.carping.learncraft.in)."
+            exit 1
+          fi
+          if [[ ! "$VITE_API_BASE_URL" =~ ^https://[^/]+$ ]]; then
+            echo "::error::VITE_API_BASE_URL must be an HTTPS origin without trailing slash or /api path (e.g. https://api.carping.learncraft.in)."
+            exit 1
+          fi
+
+          for var_name in HOSTINGER_SFTP_HOST HOSTINGER_SFTP_USER HOSTINGER_DEPLOY_PATH HOSTINGER_SFTP_KNOWN_HOSTS; do
+            if [[ -z "${!var_name:-}" ]]; then
+              echo "::error::Missing required GitHub Secret: $var_name"
+              exit 1
+            fi
+          done
+
+          if [[ "$HAS_PRIVATE_KEY" != "true" && "$HAS_PASSWORD" != "true" ]]; then
+            echo "::error::Provide either HOSTINGER_SFTP_PRIVATE_KEY (recommended) or HOSTINGER_SFTP_PASSWORD in GitHub Secrets."
+            exit 1
+          fi
+
+          # Normalize trailing slashes on deploy path and enforce subdirectory isolation
+          DEPLOY_PATH_CLEAN="${HOSTINGER_DEPLOY_PATH%/}"
+          if [[ -z "$DEPLOY_PATH_CLEAN" || "$DEPLOY_PATH_CLEAN" == "/" || "$DEPLOY_PATH_CLEAN" == "." || "$DEPLOY_PATH_CLEAN" == "~" ]]; then
+            echo "::error::Refusing to deploy to root directory ('$HOSTINGER_DEPLOY_PATH')."
+            exit 1
+          fi
+          if [[ "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html$ ]]; then
+            echo "::error::Refusing to deploy to WordPress root '$HOSTINGER_DEPLOY_PATH'. Set HOSTINGER_DEPLOY_PATH to the CarPing subdomain directory (e.g. public_html/carping)."
+            exit 1
+          fi
+          if [[ ! "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html/.+ ]]; then
+            echo "::error::HOSTINGER_DEPLOY_PATH ('$HOSTINGER_DEPLOY_PATH') must target a dedicated CarPing subdirectory under public_html (e.g. public_html/carping or domains/learncraft.in/public_html/carping)."
+            exit 1
+          fi
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript check
+        run: npm run lint
+
+      - name: Build static production bundle
+        env:
+          NODE_ENV: production
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: npm run build
+
+      - name: Verify build output & secret hygiene
+        run: |
+          set -euo pipefail
+          test -f dist/index.html
+          test -f dist/.htaccess
+
+          # Ensure zero backend files or secrets exist inside dist/
+          if find dist -maxdepth 3 \( -name ".env*" -o -name "*service*account*" -o -name "server.ts" -o -name "*.pem" -o -name "*.key" \) | grep -q .; then
+            echo "::error::Sensitive or server-only file detected inside dist/!"
+            exit 1
+          fi
+
+          if grep -rnE "BEGIN PRIVATE KEY|\"private_key\"|CARPING_PIN_PEPPER|RAZORPAY_KEY_SECRET|CASHFREE_SECRET_KEY|EASEBUZZ_SALT" dist/; then
+            echo "::error::Sensitive credential or backend secret marker found in built dist/!"
+            exit 1
+          fi
+
+      - name: Upload dist/ to Hostinger CarPing directory via SFTP
+        env:
+          HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
+          HOSTINGER_SFTP_PORT: ${{ vars.HOSTINGER_SFTP_PORT || '65002' }}
+          HOSTINGER_SFTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
+          HOSTINGER_DEPLOY_PATH: ${{ secrets.HOSTINGER_DEPLOY_PATH }}
+          HOSTINGER_SFTP_KNOWN_HOSTS: ${{ secrets.HOSTINGER_SFTP_KNOWN_HOSTS }}
+          HOSTINGER_SFTP_PRIVATE_KEY: ${{ secrets.HOSTINGER_SFTP_PRIVATE_KEY }}
+          HOSTINGER_SFTP_PASSWORD: ${{ secrets.HOSTINGER_SFTP_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          DEPLOY_PATH_CLEAN="${HOSTINGER_DEPLOY_PATH%/}"
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$HOSTINGER_SFTP_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+          SFTP_OPTS=(
+            -P "$HOSTINGER_SFTP_PORT"
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$HOME/.ssh/known_hosts"
+            -o BatchMode=yes
+          )
+
+          # Generate SFTP batch commands that create missing folders and upload all dist files
+          # (including .htaccess) without deleting any unrelated files on Hostinger.
+          {
+            echo "-mkdir $DEPLOY_PATH_CLEAN"
+            echo "cd $DEPLOY_PATH_CLEAN"
+            (
+              cd dist
+              find . -mindepth 1 -type d | sed 's|^\./||' | sort | while IFS= read -r dir; do
+                echo "-mkdir \"$dir\""
+              done
+              find . -type f | sed 's|^\./||' | sort | while IFS= read -r file; do
+                echo "put \"$PWD/$file\" \"$file\""
+              done
+            )
+          } > "$RUNNER_TEMP/sftp_batch.txt"
+
+          if [[ -n "${HOSTINGER_SFTP_PRIVATE_KEY:-}" ]]; then
+            KEY_FILE="$RUNNER_TEMP/hostinger_sftp_key"
+            printf '%s\n' "$HOSTINGER_SFTP_PRIVATE_KEY" > "$KEY_FILE"
+            chmod 600 "$KEY_FILE"
+            SFTP_OPTS+=(-i "$KEY_FILE" -o IdentitiesOnly=yes)
+            sftp "${SFTP_OPTS[@]}" -b "$RUNNER_TEMP/sftp_batch.txt" "${HOSTINGER_SFTP_USER}@${HOSTINGER_SFTP_HOST}"
+            rm -f "$KEY_FILE"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq sshpass
+            export SSHPASS="$HOSTINGER_SFTP_PASSWORD"
+            sshpass -e sftp \
+              -P "$HOSTINGER_SFTP_PORT" \
+              -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$HOME/.ssh/known_hosts" \
+              -b "$RUNNER_TEMP/sftp_batch.txt" \
+              "${HOSTINGER_SFTP_USER}@${HOSTINGER_SFTP_HOST}"
+          fi
