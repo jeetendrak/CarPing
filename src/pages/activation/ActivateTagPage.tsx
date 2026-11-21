@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { CheckCircle2, KeyRound, ShieldCheck, Plus } from 'lucide-react';
 import { PublicLayout } from '../../layouts/PublicLayout.tsx';
+import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { db } from '../../services/firebase.ts';
 import {
@@ -150,6 +151,11 @@ export function ActivateTagPage() {
   return (
     <PublicLayout>
       <div className="mx-auto max-w-xl px-4 py-14 sm:px-6">
+        <FeatureGate
+          flag="physicalStickerActivation"
+          title="Physical Sticker Activation"
+          description="Physical QR sticker PIN activation is currently turned off by your administrator."
+        >
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-8">
           <div className="flex items-center gap-3">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#FFC900] text-[#0B1D33]">
@@ -347,6 +353,7 @@ export function ActivateTagPage() {
             </form>
           )}
         </div>
+        </FeatureGate>
       </div>
     </PublicLayout>
   );

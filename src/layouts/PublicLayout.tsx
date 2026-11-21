@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Menu, X, Globe } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.tsx';
+import { useFeatureFlags } from '../contexts/FeatureFlagsContext.tsx';
 import { useLanguage } from '../contexts/LanguageContext.tsx';
 import type { LanguageCode } from '../types/index.ts';
 
 export function PublicLayout({ children }: { children: React.ReactNode }) {
   const { firebaseUser } = useAuth();
+  const { isEnabled } = useFeatureFlags();
   const { language, setLanguage, t } = useLanguage();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
@@ -15,8 +17,10 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
     { to: '/how-it-works', label: t.nav.howItWorks },
     { to: '/features', label: t.nav.features },
     { to: '/pricing', label: t.nav.pricing },
-    { to: '/order', label: t.nav.order },
-    { to: '/activate-tag', label: t.nav.activate },
+    ...(isEnabled('storeOrders') ? [{ to: '/order', label: t.nav.order }] : []),
+    ...(isEnabled('physicalStickerActivation')
+      ? [{ to: '/activate-tag', label: t.nav.activate }]
+      : []),
   ];
 
   return (
@@ -143,32 +147,40 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Actions</p>
               <ul className="mt-3 space-y-2 text-sm text-slate-300">
-                <li><Link to="/order" className="hover:text-white">{t.nav.order}</Link></li>
-                <li><Link to="/activate-tag" className="hover:text-white">{t.nav.activate}</Link></li>
+                {isEnabled('storeOrders') && (
+                  <li><Link to="/order" className="hover:text-white">{t.nav.order}</Link></li>
+                )}
+                {isEnabled('physicalStickerActivation') && (
+                  <li><Link to="/activate-tag" className="hover:text-white">{t.nav.activate}</Link></li>
+                )}
                 <li><Link to="/faq" className="hover:text-white">{t.nav.faq}</Link></li>
                 <li><Link to="/contact" className="hover:text-white">{t.nav.contact}</Link></li>
               </ul>
             </div>
 
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">Legal & Language</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                {isEnabled('multiLanguageSwitcher') ? 'Legal & Language' : 'Legal'}
+              </p>
               <ul className="mt-3 space-y-2 text-sm text-slate-300">
                 <li><Link to="/privacy-policy" className="hover:text-white">Privacy Policy</Link></li>
                 <li><Link to="/terms" className="hover:text-white">Terms & Conditions</Link></li>
               </ul>
-              <div className="mt-4 flex items-center gap-2">
-                <Globe className="h-4 w-4 text-slate-400" />
-                <select
-                  aria-label="Select Language"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-                  className="rounded-md border border-slate-700 bg-[#07182B] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#FFC900]"
-                >
-                  <option value="en">English</option>
-                  <option value="hi">हिन्दी (Hindi)</option>
-                  <option value="mr">मराठी (Marathi)</option>
-                </select>
-              </div>
+              {isEnabled('multiLanguageSwitcher') && (
+                <div className="mt-4 flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-slate-400" />
+                  <select
+                    aria-label="Select Language"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                    className="rounded-md border border-slate-700 bg-[#07182B] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-[#FFC900]"
+                  >
+                    <option value="en">English</option>
+                    <option value="hi">हिन्दी (Hindi)</option>
+                    <option value="mr">मराठी (Marathi)</option>
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 

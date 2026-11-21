@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { db } from '../../services/firebase.ts';
 import {
   FALLBACK_ISSUE_CATEGORIES,
@@ -53,6 +54,11 @@ interface ScanPayload {
 export function ScanPage() {
   const { publicToken } = useParams<{ publicToken: string }>();
   const { language, setLanguage, t } = useLanguage();
+  const { isEnabled } = useFeatureFlags();
+  const langSwitcherEnabled = isEnabled('multiLanguageSwitcher');
+  const anonymousChatEnabled = isEnabled('anonymousChat');
+  const maskedCallingEnabled = isEnabled('maskedCalling');
+  const emergencyAlertsEnabled = isEnabled('emergencyAlerts');
   const [loading, setLoading] = useState(true);
   const [scanData, setScanData] = useState<ScanPayload | null>(null);
   const [error, setError] = useState('');
@@ -134,12 +140,14 @@ export function ScanPage() {
             publicDescription: String(pub.publicDescription || ''),
           },
           capabilities: {
-            allowAnonymousMessages: pub.allowAnonymousMessages !== false,
+            allowAnonymousMessages: anonymousChatEnabled && pub.allowAnonymousMessages !== false,
             allowMaskedCalls: false,
             maskedCallingConfigured: false,
-            allowEmergency: pub.allowEmergency !== false,
+            allowEmergency: emergencyAlertsEnabled && pub.allowEmergency !== false,
           },
-          issueCategories: FALLBACK_ISSUE_CATEGORIES,
+          issueCategories: emergencyAlertsEnabled
+            ? FALLBACK_ISSUE_CATEGORIES
+            : FALLBACK_ISSUE_CATEGORIES.filter((c) => c.defaultUrgency !== 'emergency'),
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Scan failed');
@@ -339,19 +347,21 @@ export function ScanPage() {
           <Link to="/" className="font-display text-lg font-extrabold tracking-tight">
             Car<span className="text-[#FFC900]">Ping</span>
           </Link>
-          <div className="flex items-center gap-2">
-            <Globe className="h-3.5 w-3.5 text-slate-300" />
-            <select
-              aria-label="Language"
-              value={language}
-              onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-              className="rounded-md bg-[#07182B] px-2 py-1 text-xs text-white border border-slate-700"
-            >
-              <option value="en">EN</option>
-              <option value="hi">HI</option>
-              <option value="mr">MR</option>
-            </select>
-          </div>
+          {langSwitcherEnabled && (
+            <div className="flex items-center gap-2">
+              <Globe className="h-3.5 w-3.5 text-slate-300" />
+              <select
+                aria-label="Language"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                className="rounded-md bg-[#07182B] px-2 py-1 text-xs text-white border border-slate-700"
+              >
+                <option value="en">EN</option>
+                <option value="hi">HI</option>
+                <option value="mr">MR</option>
+              </select>
+            </div>
+          )}
         </div>
       </header>
 
@@ -522,7 +532,7 @@ export function ScanPage() {
                 {submitting ? 'Sending Private Alert...' : t.scan.sendAlert}
               </button>
 
-              {scanData.capabilities?.allowMaskedCalls && (
+              {maskedCallingEnabled && scanData.capabilities?.allowMaskedCalls && (
                 <button
                   type="button"
                   onClick={() => setShowCallModal((v) => !v)}
@@ -605,23 +615,29 @@ export function ScanPage() {
               </p>
             </div>
 
-            <div className="space-y-3">
-              <Link
-                to={submitted.conversationUrl}
-                className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#FFC900] px-5 py-3.5 text-sm font-extrabold text-[#0B1D33] hover:bg-[#eab800]"
-              >
-                <MessageSquare className="h-4 w-4" />
-                {t.scan.openChat}
-              </Link>
-              <button
-                type="button"
-                onClick={copyConversationLink}
-                className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-2.5 text-xs font-semibold text-[#0B1D33]"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {copied ? 'Private Link Copied!' : 'Copy Private Conversation Link to Reopen Later'}
-              </button>
-            </div>
+            {anonymousChatEnabled ? (
+              <div className="space-y-3">
+                <Link
+                  to={submitted.conversationUrl}
+                  className="flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#FFC900] px-5 py-3.5 text-sm font-extrabold text-[#0B1D33] hover:bg-[#eab800]"
+                >
+                  <MessageSquare className="h-4 w-4" />
+                  {t.scan.openChat}
+                </Link>
+                <button
+                  type="button"
+                  onClick={copyConversationLink}
+                  className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-2.5 text-xs font-semibold text-[#0B1D33]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  {copied ? 'Private Link Copied!' : 'Copy Private Conversation Link to Reopen Later'}
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-center text-xs text-[#64748B]">
+                Your alert has been dispatched to the vehicle owner. Anonymous live chat is currently disabled by the administrator.
+              </div>
+            )}
           </div>
         )}
       </main>

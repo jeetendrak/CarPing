@@ -4,11 +4,13 @@ import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { Car, QrCode, Bell, CheckCircle2, FileWarning, Plus } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import type { AlertRecord, QrTag, Vehicle, VehicleDocument } from '../../types/index.ts';
 
 export function OverviewPage() {
   const { firebaseUser } = useAuth();
+  const { isEnabled } = useFeatureFlags();
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [tags, setTags] = useState<QrTag[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
@@ -59,13 +61,25 @@ export function OverviewPage() {
   }).length;
 
   const stats = [
-    { label: 'Total Vehicles', value: vehicles.length, icon: Car, to: '/dashboard/vehicles' },
-    { label: 'Active QR Tags', value: activeTags, icon: QrCode, to: '/dashboard/tags' },
-    { label: 'Open Alerts', value: openAlerts, icon: Bell, to: '/dashboard/alerts' },
-    { label: 'Resolved Issues', value: resolvedAlerts, icon: CheckCircle2, to: '/dashboard/alerts' },
-    { label: 'Pending Activations', value: pendingTags, icon: QrCode, to: '/activate-tag' },
-    { label: 'Expiring Docs (≤30d)', value: upcomingExpiries, icon: FileWarning, to: '/dashboard/documents' },
-  ];
+    { label: 'Total Vehicles', value: vehicles.length, icon: Car, to: '/dashboard/vehicles', show: true },
+    { label: 'Active QR Tags', value: activeTags, icon: QrCode, to: '/dashboard/tags', show: true },
+    { label: 'Open Alerts', value: openAlerts, icon: Bell, to: '/dashboard/alerts', show: true },
+    { label: 'Resolved Issues', value: resolvedAlerts, icon: CheckCircle2, to: '/dashboard/alerts', show: true },
+    {
+      label: 'Pending Activations',
+      value: pendingTags,
+      icon: QrCode,
+      to: '/activate-tag',
+      show: isEnabled('physicalStickerActivation'),
+    },
+    {
+      label: 'Expiring Docs (≤30d)',
+      value: upcomingExpiries,
+      icon: FileWarning,
+      to: '/dashboard/documents',
+      show: isEnabled('vehicleDocumentsVault'),
+    },
+  ].filter((s) => s.show);
 
   return (
     <DashboardLayout title="Owner Overview" breadcrumb="Dashboard / Overview">
@@ -91,36 +105,105 @@ export function OverviewPage() {
           })}
         </div>
 
-        {/* Quick Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#E2E8F0] bg-white p-5">
-          <div>
-            <h2 className="font-display text-base font-bold text-[#0B1D33]">
-              Quick Vehicle & QR Actions
-            </h2>
-            <p className="text-xs text-[#64748B]">
-              Add your car or bike, generate an instant digital QR, or activate a physical sticker PIN.
-            </p>
+        {/* Grouped Quick Actions */}
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-[#0B1D33]">
+                Quick Workspace Actions
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Manage your garage, QR sticker tags, anonymous inbox, and family access in one place.
+              </p>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2.5">
-            <Link
-              to="/dashboard/vehicles"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFC900] px-4 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Vehicle
-            </Link>
-            <Link
-              to="/activate-tag"
-              className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#0B1D33] hover:bg-[#F5F7FA]"
-            >
-              Activate Sticker PIN
-            </Link>
-            <Link
-              to="/dashboard/messages"
-              className="rounded-xl bg-[#0B1D33] px-4 py-2 text-xs font-semibold text-white hover:bg-[#07182B]"
-            >
-              Open Inbox
-            </Link>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            {/* Group 1: Garage & QR Tags */}
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                Garage &amp; QR Tags
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to="/dashboard/vehicles"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFC900] px-3 py-1.5 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Vehicle
+                </Link>
+                <Link
+                  to="/dashboard/tags"
+                  className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B1D33] hover:bg-slate-50"
+                >
+                  Manage QR Tags
+                </Link>
+                {isEnabled('physicalStickerActivation') && (
+                  <Link
+                    to="/activate-tag"
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B1D33] hover:bg-slate-50"
+                  >
+                    Activate Sticker PIN
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            {/* Group 2: Communication & Alerts */}
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                Alerts &amp; Communication
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to="/dashboard/alerts"
+                  className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B1D33] hover:bg-slate-50"
+                >
+                  View Alerts
+                </Link>
+                {isEnabled('anonymousChat') && (
+                  <Link
+                    to="/dashboard/messages"
+                    className="rounded-lg bg-[#0B1D33] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#07182B]"
+                  >
+                    Open Inbox
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            {/* Group 3: Sharing & Orders */}
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-2.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                Sharing, Vault &amp; Orders
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {isEnabled('familySharing') && (
+                  <Link
+                    to="/dashboard/family"
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B1D33] hover:bg-slate-50"
+                  >
+                    Family Sharing
+                  </Link>
+                )}
+                {isEnabled('vehicleDocumentsVault') && (
+                  <Link
+                    to="/dashboard/documents"
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B1D33] hover:bg-slate-50"
+                  >
+                    Documents Vault
+                  </Link>
+                )}
+                {isEnabled('storeOrders') && (
+                  <Link
+                    to="/order"
+                    className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#168B8B] hover:bg-slate-50"
+                  >
+                    Order QR Stickers
+                  </Link>
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -184,16 +267,25 @@ export function OverviewPage() {
                         {a.status.replace(/_/g, ' ')}
                       </td>
                       <td className="px-6 py-3.5 text-right">
-                        <Link
-                          to={
-                            a.conversationId
-                              ? `/dashboard/messages?conversationId=${encodeURIComponent(a.conversationId)}`
-                              : '/dashboard/messages'
-                          }
-                          className="text-xs font-semibold text-[#168B8B] hover:underline"
-                        >
-                          Respond
-                        </Link>
+                        {isEnabled('anonymousChat') ? (
+                          <Link
+                            to={
+                              a.conversationId
+                                ? `/dashboard/messages?conversationId=${encodeURIComponent(a.conversationId)}`
+                                : '/dashboard/messages'
+                            }
+                            className="text-xs font-semibold text-[#168B8B] hover:underline"
+                          >
+                            Respond
+                          </Link>
+                        ) : (
+                          <Link
+                            to="/dashboard/alerts"
+                            className="text-xs font-semibold text-[#64748B] hover:underline"
+                          >
+                            View
+                          </Link>
+                        )}
                       </td>
                     </tr>
                   ))}

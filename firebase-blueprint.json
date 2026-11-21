@@ -310,7 +310,7 @@
         "paymentId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "provider": { "type": "string", "enum": ["razorpay", "dev_test"] },
+        "provider": { "type": "string", "enum": ["razorpay", "cashfree", "easebuzz", "google_upi", "dev_test"] },
         "amount": { "type": "number" },
         "currency": { "type": "string", "enum": ["INR"] },
         "status": { "type": "string", "enum": ["created", "captured", "failed", "refunded"] },
@@ -410,6 +410,16 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requestId", "requestedByUid", "requestedByEmail", "societyName", "city", "organizationType", "status", "createdAt", "updatedAt"]
+    },
+    "ServerSecret": {
+      "title": "ServerSecret",
+      "description": "Server-only private configuration and gateway credentials never exposed to browser clients",
+      "type": "object",
+      "properties": {
+        "secretId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["secretId", "updatedAt"]
     }
   },
   "firestore": {
@@ -516,6 +526,10 @@
     "/societyRequests/{requestId}": {
       "schema": { "$ref": "#/entities/SocietyRequest" },
       "description": "User requests to add unlisted housing societies after admin verification"
+    },
+    "/serverSecrets/{secretId}": {
+      "schema": { "$ref": "#/entities/ServerSecret" },
+      "description": "Server-only gateway secrets inaccessible from browser SDK"
     }
   }
 }

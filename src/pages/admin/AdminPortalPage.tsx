@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { collection, onSnapshot, query, limit } from 'firebase/firestore';
 import { sendPasswordResetEmail } from 'firebase/auth';
 import {
@@ -20,12 +20,16 @@ import {
   X,
   AlertTriangle,
   Building2,
+  CreditCard,
+  Sliders,
 } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { auth, db } from '../../services/firebase.ts';
 import { QrSticker } from '../../components/QrSticker.tsx';
 import { SocietyDirectoryManager } from '../../components/SocietyDirectoryManager.tsx';
+import { PaymentGatewaysManager } from '../../components/PaymentGatewaysManager.tsx';
+import { FeatureFlagsManager } from '../../components/FeatureFlagsManager.tsx';
 import {
   bulkGeneratePhysicalTagsDirect,
   deleteUserDirect,
@@ -56,11 +60,38 @@ interface HealthReport {
   providers: Record<string, unknown>;
 }
 
-type AdminTab = 'tags' | 'users' | 'societies' | 'system';
+type AdminTab = 'tags' | 'users' | 'gateways' | 'flags' | 'societies' | 'system';
+
+const VALID_ADMIN_TABS: AdminTab[] = [
+  'tags',
+  'users',
+  'gateways',
+  'flags',
+  'societies',
+  'system',
+];
+
+function tabFromPath(pathname: string): AdminTab {
+  const seg = pathname.replace(/^\/admin\/?/, '').split('/')[0] as AdminTab;
+  return VALID_ADMIN_TABS.includes(seg) ? seg : 'tags';
+}
 
 export function AdminPortalPage() {
   const { firebaseUser, isAdmin, isSuperAdmin, getIdToken } = useAuth();
-  const [activeTab, setActiveTab] = useState<AdminTab>('tags');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [activeTab, setActiveTabState] = useState<AdminTab>(() =>
+    tabFromPath(location.pathname)
+  );
+
+  useEffect(() => {
+    setActiveTabState(tabFromPath(location.pathname));
+  }, [location.pathname]);
+
+  const setActiveTab = (tab: AdminTab) => {
+    setActiveTabState(tab);
+    navigate(tab === 'tags' ? '/admin' : `/admin/${tab}`);
+  };
 
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [counts, setCounts] = useState({
@@ -517,7 +548,7 @@ export function AdminPortalPage() {
             }`}
           >
             <KeyRound className="h-4 w-4" />
-            Tag ID, Scan URL & Sealed PIN Generator
+            QR Stickers &amp; PINs
           </button>
           <button
             type="button"
@@ -530,6 +561,30 @@ export function AdminPortalPage() {
           >
             <Users className="h-4 w-4" />
             User Management
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('gateways')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeTab === 'gateways'
+                ? 'bg-[#0B1D33] text-white'
+                : 'border border-[#E2E8F0] bg-white text-[#0B1D33] hover:bg-slate-50'
+            }`}
+          >
+            <CreditCard className="h-4 w-4" />
+            Payment Gateways
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('flags')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+              activeTab === 'flags'
+                ? 'bg-[#0B1D33] text-white'
+                : 'border border-[#E2E8F0] bg-white text-[#0B1D33] hover:bg-slate-50'
+            }`}
+          >
+            <Sliders className="h-4 w-4" />
+            Feature Flags
           </button>
           <button
             type="button"
@@ -558,7 +613,7 @@ export function AdminPortalPage() {
             }`}
           >
             <Database className="h-4 w-4" />
-            System & Audit Logs
+            System &amp; Audit Logs
           </button>
         </div>
 
@@ -1076,6 +1131,12 @@ export function AdminPortalPage() {
 
         {/* TAB 3B: Societies Directory, .xls/.xlsx/.csv Bulk Upload & Requests */}
         {activeTab === 'societies' && <SocietyDirectoryManager />}
+
+        {/* TAB 4: Payment Gateways Configuration */}
+        {activeTab === 'gateways' && <PaymentGatewaysManager />}
+
+        {/* TAB 5: Application Feature Flags */}
+        {activeTab === 'flags' && <FeatureFlagsManager />}
       </div>
 
       {/* Add User Modal */}

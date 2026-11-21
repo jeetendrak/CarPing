@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext.tsx';
+import { FeatureFlagsProvider } from './contexts/FeatureFlagsContext.tsx';
 import { NotificationProvider } from './contexts/NotificationContext.tsx';
 import { NotificationPopupHost } from './components/NotificationCenter.tsx';
 import { LanguageProvider } from './contexts/LanguageContext.tsx';
@@ -52,8 +53,9 @@ export default function App() {
   return (
     <LanguageProvider>
       <AuthProvider>
-        <NotificationProvider>
-          <BrowserRouter>
+        <FeatureFlagsProvider>
+          <NotificationProvider>
+            <BrowserRouter>
             <NotificationPopupHost />
             <Routes>
               {/* Public Marketing & Commerce */}
@@ -100,8 +102,9 @@ export default function App() {
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
-          </BrowserRouter>
-        </NotificationProvider>
+            </BrowserRouter>
+          </NotificationProvider>
+        </FeatureFlagsProvider>
       </AuthProvider>
     </LanguageProvider>
   );

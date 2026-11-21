@@ -366,7 +366,7 @@ service cloud.firestore {
         isValidId(d.paymentId) &&
         isValidId(d.orderId) &&
         isValidId(d.userId) &&
-        d.provider in ['razorpay', 'dev_test'] &&
+        d.provider in ['razorpay', 'cashfree', 'easebuzz', 'google_upi', 'dev_test'] &&
         (!('providerOrderId' in d) || (d.providerOrderId is string && d.providerOrderId.size() <= 128)) &&
         (!('providerPaymentId' in d) || (d.providerPaymentId is string && d.providerPaymentId.size() <= 128)) &&
         d.amount is number && d.amount >= 0 &&
@@ -916,7 +916,7 @@ service cloud.firestore {
           incoming().userId == request.auth.uid &&
           incoming().createdAt == request.time && (
             (incoming().provider == 'dev_test' && incoming().mode == 'test') ||
-            (incoming().provider == 'razorpay' && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
+            (incoming().provider in ['razorpay', 'cashfree', 'easebuzz', 'google_upi'] && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
           )
         )
       );
@@ -939,9 +939,13 @@ service cloud.firestore {
     }
 
     match /applicationSettings/{settingsId} {
-      allow get: if settingsId == 'public_catalog' || isAdmin();
+      allow get: if settingsId in ['public_catalog', 'feature_flags', 'payment_gateways'] || isAdmin();
       allow list: if isAdmin();
       allow create, update, delete: if isAdmin();
+    }
+
+    match /serverSecrets/{secretId} {
+      allow read, write: if false;
     }
 
     match /societies/{societyId} {

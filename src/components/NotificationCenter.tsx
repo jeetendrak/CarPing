@@ -15,6 +15,7 @@ import {
   useNotifications,
   type LiveNotificationItem,
 } from '../contexts/NotificationContext.tsx';
+import { useFeatureFlags } from '../contexts/FeatureFlagsContext.tsx';
 
 function formatRelativeTime(ms: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
@@ -36,9 +37,10 @@ export function NotificationPopupHost() {
     setSoundEnabled,
     testSound,
   } = useNotifications();
+  const { isEnabled } = useFeatureFlags();
   const navigate = useNavigate();
 
-  if (activePopups.length === 0) return null;
+  if (!isEnabled('soundAndPopupNotifications') || activePopups.length === 0) return null;
 
   const handleOpen = (item: LiveNotificationItem) => {
     markAsRead(item.id);
@@ -182,6 +184,8 @@ export function NotificationBellControl() {
     markAsRead,
     markAllAsRead,
   } = useNotifications();
+  const { isEnabled } = useFeatureFlags();
+  const soundPopupsEnabled = isEnabled('soundAndPopupNotifications');
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -208,29 +212,31 @@ export function NotificationBellControl() {
   return (
     <div ref={containerRef} className="relative flex items-center gap-2">
       {/* One-tap Sound Toggle */}
-      <button
-        type="button"
-        onClick={() => {
-          const next = !soundEnabled;
-          setSoundEnabled(next);
-          if (next) void testSound('message');
-        }}
-        className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-          soundEnabled
-            ? 'border-[#E2E8F0] bg-[#F5F7FA] text-[#0B1D33] hover:bg-slate-200'
-            : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-        }`}
-        title={soundEnabled ? 'Alert & chat sound enabled (click to mute)' : 'Alert & chat sound muted (click to enable)'}
-      >
-        {soundEnabled ? (
-          <Volume2 className="h-4 w-4 text-[#168B8B]" />
-        ) : (
-          <VolumeX className="h-4 w-4 text-red-600" />
-        )}
-        <span className="hidden sm:inline">
-          {soundEnabled ? (audioUnlocked ? 'Sound On' : 'Tap Sound') : 'Muted'}
-        </span>
-      </button>
+      {soundPopupsEnabled && (
+        <button
+          type="button"
+          onClick={() => {
+            const next = !soundEnabled;
+            setSoundEnabled(next);
+            if (next) void testSound('message');
+          }}
+          className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+            soundEnabled
+              ? 'border-[#E2E8F0] bg-[#F5F7FA] text-[#0B1D33] hover:bg-slate-200'
+              : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+          }`}
+          title={soundEnabled ? 'Alert & chat sound enabled (click to mute)' : 'Alert & chat sound muted (click to enable)'}
+        >
+          {soundEnabled ? (
+            <Volume2 className="h-4 w-4 text-[#168B8B]" />
+          ) : (
+            <VolumeX className="h-4 w-4 text-red-600" />
+          )}
+          <span className="hidden sm:inline">
+            {soundEnabled ? (audioUnlocked ? 'Sound On' : 'Tap Sound') : 'Muted'}
+          </span>
+        </button>
+      )}
 
       {/* Notification Bell Popover Trigger */}
       <button
@@ -259,13 +265,15 @@ export function NotificationBellControl() {
               </p>
             </div>
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void testSound('alert')}
-                className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B1D33] hover:bg-slate-100"
-              >
-                Test Sound
-              </button>
+              {soundPopupsEnabled && (
+                <button
+                  type="button"
+                  onClick={() => void testSound('alert')}
+                  className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B1D33] hover:bg-slate-100"
+                >
+                  Test Sound
+                </button>
+              )}
               {unreadCount > 0 && (
                 <button
                   type="button"

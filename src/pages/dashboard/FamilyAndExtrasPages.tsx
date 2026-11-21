@@ -22,7 +22,9 @@ import {
   Mail,
 } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
+import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
@@ -241,6 +243,11 @@ export function FamilyPage() {
 
   return (
     <DashboardLayout title="Family Vehicle Sharing" breadcrumb="Dashboard / My Family">
+      <FeatureGate
+        flag="familySharing"
+        title="Family Vehicle Sharing"
+        description="Household co-manager and family sharing invites are currently disabled by your administrator."
+      >
       <div className="space-y-6">
         <form
           onSubmit={handleInvite}
@@ -368,6 +375,7 @@ export function FamilyPage() {
           )}
         </div>
       </div>
+      </FeatureGate>
     </DashboardLayout>
   );
 }
@@ -413,6 +421,11 @@ export function EmergencyContactsPage() {
 
   return (
     <DashboardLayout title="Emergency Contacts" breadcrumb="Dashboard / Emergency Contacts">
+      <FeatureGate
+        flag="emergencyAlerts"
+        title="Emergency Contacts & Escalation"
+        description="Emergency escalation alerts and contacts are currently disabled by your administrator."
+      >
       <div className="space-y-6">
         <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs leading-relaxed text-amber-950">
           For immediate threats to life, injury, fire or trapped persons, always contact emergency services (112) or local security first. CarPing emergency escalation is an additional notification channel.
@@ -497,6 +510,7 @@ export function EmergencyContactsPage() {
           </div>
         </div>
       </div>
+      </FeatureGate>
     </DashboardLayout>
   );
 }
@@ -556,6 +570,11 @@ export function DocumentsPage() {
 
   return (
     <DashboardLayout title="Document Expiry Reminders" breadcrumb="Dashboard / Documents">
+      <FeatureGate
+        flag="vehicleDocumentsVault"
+        title="Document Expiry Vault"
+        description="Insurance, PUC, Permit, and Fitness certificate reminders are currently disabled by your administrator."
+      >
       <div className="space-y-6">
         <form onSubmit={handleSave} className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4">
           <div className="flex items-center gap-2">
@@ -661,6 +680,7 @@ export function DocumentsPage() {
           </div>
         </div>
       </div>
+      </FeatureGate>
     </DashboardLayout>
   );
 }
@@ -681,6 +701,11 @@ export function OrdersPage() {
 
   return (
     <DashboardLayout title="Orders & Invoices" breadcrumb="Dashboard / Orders">
+      <FeatureGate
+        flag="storeOrders"
+        title="Orders & Invoices"
+        description="Physical sticker store orders and invoice history are currently disabled by your administrator."
+      >
       <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
         <div className="flex items-center justify-between border-b border-[#E2E8F0] px-6 py-4">
           <div className="flex items-center gap-2">
@@ -725,12 +750,14 @@ export function OrdersPage() {
           </div>
         )}
       </div>
+      </FeatureGate>
     </DashboardLayout>
   );
 }
 
 export function SettingsPage() {
   const { firebaseUser, profile, privateProfile } = useAuth();
+  const { isEnabled } = useFeatureFlags();
   const { soundEnabled, setSoundEnabled, testSound } = useNotifications();
   const { language, setLanguage } = useLanguage();
   const [phone, setPhone] = useState(privateProfile?.phone || '');
@@ -782,137 +809,191 @@ export function SettingsPage() {
     setTimeout(() => setSavedMsg(''), 3000);
   };
 
+  const visitorPermissionItems = [
+    {
+      key: 'allowAnonymousMessages',
+      label: 'Allow Anonymous Visitor Messaging',
+      visible: isEnabled('anonymousChat'),
+    },
+    {
+      key: 'allowMaskedCalls',
+      label: 'Allow Masked Calling (when provider configured)',
+      visible: isEnabled('maskedCalling'),
+    },
+    {
+      key: 'enableEmergencyNotifications',
+      label: 'Enable Emergency Notifications',
+      visible: isEnabled('emergencyAlerts'),
+    },
+  ].filter((item) => item.visible);
+
   return (
     <DashboardLayout title="Privacy & Notification Settings" breadcrumb="Dashboard / Settings">
-      <form
-        onSubmit={handleSave}
-        className="max-w-2xl rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-6"
-      >
-        <div className="flex items-center gap-2">
-          <Settings className="h-5 w-5 text-[#168B8B]" />
-          <h2 className="font-display text-base font-bold text-[#0B1D33]">
-            Contact & Privacy Preferences
-          </h2>
-        </div>
-
+      <form onSubmit={handleSave} className="max-w-3xl space-y-6">
         {savedMsg && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-900">
             {savedMsg}
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="block text-xs font-semibold">Primary Mobile (Private)</label>
-            <input
-              type="tel"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-semibold">WhatsApp Number (Private)</label>
-            <input
-              type="tel"
-              value={whatsappNumber}
-              onChange={(e) => setWhatsappNumber(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold">Preferred Language</label>
-          <select
-            value={language}
-            onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-            className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
-          >
-            <option value="en">English</option>
-            <option value="hi">हिन्दी (Hindi)</option>
-            <option value="mr">मराठी (Marathi)</option>
-          </select>
-        </div>
-
-        <div className="space-y-3 border-t border-[#E2E8F0] pt-4 text-sm">
-          <p className="font-display text-xs font-bold uppercase tracking-wider text-[#64748B]">
-            Notification Channels
-          </p>
-          {[
-            { key: 'inAppAlerts', label: 'In-App Dashboard Alerts' },
-            { key: 'emailAlerts', label: 'Email Notifications' },
-            { key: 'whatsappAlerts', label: 'WhatsApp Notifications' },
-            { key: 'smsAlerts', label: 'SMS Notifications' },
-          ].map((item) => (
-            <label key={item.key} className="flex items-center justify-between">
-              <span>{item.label}</span>
-              <input
-                type="checkbox"
-                checked={prefs[item.key as keyof typeof prefs]}
-                onChange={(e) =>
-                  setPrefs({ ...prefs, [item.key]: e.target.checked })
-                }
-              />
-            </label>
-          ))}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+        {/* Group 1: Private Contact & Language */}
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+          <div className="flex items-center gap-2">
+            <Settings className="h-5 w-5 text-[#168B8B]" />
             <div>
-              <span className="font-medium text-[#0B1D33]">Notification Sounds (Alerts & Chat)</span>
+              <h2 className="font-display text-base font-bold text-[#0B1D33]">
+                Contact &amp; Regional Preferences
+              </h2>
               <p className="text-xs text-[#64748B]">
-                Plays an instant chime and shows a popup when an alert or chat message arrives.
+                Your phone numbers remain strictly private and are never shown on public QR scan pages.
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void testSound('alert')}
-                className="rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-2.5 py-1 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200"
-              >
-                Test Alert Sound
-              </button>
-              <button
-                type="button"
-                onClick={() => void testSound('message')}
-                className="rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-2.5 py-1 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200"
-              >
-                Test Chat Sound
-              </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1D33]">
+                Primary Mobile (Private)
+              </label>
               <input
-                type="checkbox"
-                checked={soundEnabled}
-                onChange={(e) => setSoundEnabled(e.target.checked)}
-                aria-label="Enable notification sounds"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1D33]">
+                WhatsApp Number (Private)
+              </label>
+              <input
+                type="tel"
+                value={whatsappNumber}
+                onChange={(e) => setWhatsappNumber(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
               />
             </div>
           </div>
+
+          {isEnabled('multiLanguageSwitcher') && (
+            <div>
+              <label className="block text-xs font-semibold text-[#0B1D33]">
+                Preferred Language
+              </label>
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                className="mt-1 w-full rounded-xl border border-[#E2E8F0] px-3 py-2 text-sm"
+              >
+                <option value="en">English</option>
+                <option value="hi">हिन्दी (Hindi)</option>
+                <option value="mr">मराठी (Marathi)</option>
+              </select>
+            </div>
+          )}
         </div>
 
-        <div className="space-y-3 border-t border-[#E2E8F0] pt-4 text-sm">
-          <p className="font-display text-xs font-bold uppercase tracking-wider text-[#64748B]">
-            Visitor Permissions
-          </p>
-          {[
-            { key: 'allowAnonymousMessages', label: 'Allow Anonymous Visitor Messaging' },
-            { key: 'allowMaskedCalls', label: 'Allow Masked Calling (when provider configured)' },
-            { key: 'enableEmergencyNotifications', label: 'Enable Emergency Notifications' },
-          ].map((item) => (
-            <label key={item.key} className="flex items-center justify-between">
-              <span>{item.label}</span>
-              <input
-                type="checkbox"
-                checked={privacy[item.key as keyof typeof privacy]}
-                onChange={(e) =>
-                  setPrivacy({ ...privacy, [item.key]: e.target.checked })
-                }
-              />
-            </label>
-          ))}
+        {/* Group 2: Notification Channels & Sound */}
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4 text-sm">
+          <div>
+            <p className="font-display text-sm font-bold text-[#0B1D33]">
+              Notification Channels &amp; Sound Alerts
+            </p>
+            <p className="text-xs text-[#64748B]">
+              Choose how CarPing notifies you when someone scans your vehicle QR tag.
+            </p>
+          </div>
+          <div className="space-y-3 pt-1">
+            {[
+              { key: 'inAppAlerts', label: 'In-App Dashboard Alerts' },
+              { key: 'emailAlerts', label: 'Email Notifications' },
+              { key: 'whatsappAlerts', label: 'WhatsApp Notifications' },
+              { key: 'smsAlerts', label: 'SMS Notifications' },
+            ].map((item) => (
+              <label key={item.key} className="flex items-center justify-between">
+                <span>{item.label}</span>
+                <input
+                  type="checkbox"
+                  checked={prefs[item.key as keyof typeof prefs]}
+                  onChange={(e) =>
+                    setPrefs({ ...prefs, [item.key]: e.target.checked })
+                  }
+                />
+              </label>
+            ))}
+          </div>
+
+          {isEnabled('soundAndPopupNotifications') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-4">
+              <div>
+                <span className="font-medium text-[#0B1D33]">
+                  Notification Sounds &amp; Popups (Alerts &amp; Chat)
+                </span>
+                <p className="text-xs text-[#64748B]">
+                  Plays an instant chime and shows a popup when an alert or chat message arrives.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void testSound('alert')}
+                  className="rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-2.5 py-1 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200"
+                >
+                  Test Alert Sound
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void testSound('message')}
+                  className="rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] px-2.5 py-1 text-xs font-semibold text-[#0B1D33] hover:bg-slate-200"
+                >
+                  Test Chat Sound
+                </button>
+                <input
+                  type="checkbox"
+                  checked={soundEnabled}
+                  onChange={(e) => setSoundEnabled(e.target.checked)}
+                  aria-label="Enable notification sounds"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Group 3: Visitor Privacy Controls */}
+        <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-3 text-sm">
+          <div>
+            <p className="font-display text-sm font-bold text-[#0B1D33]">
+              Visitor Privacy &amp; Contact Controls
+            </p>
+            <p className="text-xs text-[#64748B]">
+              Control which interaction channels visitors see when scanning your QR tag.
+            </p>
+          </div>
+          {visitorPermissionItems.length === 0 ? (
+            <p className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs text-[#64748B]">
+              Interactive visitor channels (Anonymous Chat, Masked Calling, Emergency Alerts) are currently turned off in Platform Feature Flags.
+            </p>
+          ) : (
+            <div className="space-y-3 pt-1">
+              {visitorPermissionItems.map((item) => (
+                <label key={item.key} className="flex items-center justify-between">
+                  <span>{item.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={privacy[item.key as keyof typeof privacy]}
+                    onChange={(e) =>
+                      setPrivacy({ ...privacy, [item.key]: e.target.checked })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+          )}
         </div>
 
         <button
           type="submit"
-          className="rounded-xl bg-[#FFC900] px-6 py-2.5 text-sm font-bold text-[#0B1D33]"
+          className="rounded-xl bg-[#FFC900] px-6 py-2.5 text-sm font-bold text-[#0B1D33] hover:bg-[#eab800]"
         >
           Save Preferences
         </button>

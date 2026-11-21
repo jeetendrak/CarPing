@@ -23,13 +23,14 @@ import {
   Search,
   CheckCircle2,
   Send,
-  FileSpreadsheet,
   Pencil,
   X,
   Clock,
 } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
+import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { FULLSTACK_APP_ORIGIN, isJsonResponse } from '../../services/tagFallback.ts';
 import {
@@ -37,7 +38,6 @@ import {
   listActiveSocietiesDirect,
   submitSocietyRequestDirect,
 } from '../../services/societyDirectory.ts';
-import { SocietyDirectoryManager } from '../../components/SocietyDirectoryManager.tsx';
 import type {
   AlertRecord,
   Organization,
@@ -76,15 +76,22 @@ const EMPTY_ORG_FORM: OrgFormState = {
 };
 
 export function OrganizationDashboardPage() {
-  const { firebaseUser, isAdmin, getIdToken } = useAuth();
+  const { firebaseUser, getIdToken } = useAuth();
+  const { isEnabled } = useFeatureFlags();
+  const societyDirEnabled = isEnabled('societyDirectoryAutocomplete');
+  const guardPortalEnabled = isEnabled('guardIncidentPortal');
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [activeOrg, setActiveOrg] = useState<Organization | null>(null);
   const [members, setMembers] = useState<OrganizationMember[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
-  const [tab, setTab] = useState<
-    'overview' | 'vehicles' | 'members' | 'guard' | 'directory_upload'
-  >('overview');
+  const [tab, setTab] = useState<'overview' | 'vehicles' | 'members' | 'guard'>('overview');
+
+  useEffect(() => {
+    if (!guardPortalEnabled && tab === 'guard') {
+      setTab('overview');
+    }
+  }, [guardPortalEnabled, tab]);
 
   // Show Register / Search Society form even if user already has an org
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -266,13 +273,17 @@ export function OrganizationDashboardPage() {
   const isFormVisible = !activeOrg || showCreateForm || editingDetails;
 
   useEffect(() => {
-    if (!isFormVisible) return;
+    if (!isFormVisible || !societyDirEnabled) {
+      setSuggestions([]);
+      return;
+    }
     const timer = setTimeout(() => {
       void runSocietySearch(newOrg);
     }, 180);
     return () => clearTimeout(timer);
   }, [
     isFormVisible,
+    societyDirEnabled,
     newOrg.name,
     newOrg.area,
     newOrg.city,
@@ -852,7 +863,9 @@ export function OrganizationDashboardPage() {
         </div>
 
         {/* Live Matching Societies Suggestions Box */}
-        {(suggestions.length > 0 || searchingDirectory || hasTypedQuery) && !selectedSociety && (
+        {societyDirEnabled &&
+          (suggestions.length > 0 || searchingDirectory || hasTypedQuery) &&
+          !selectedSociety && (
           <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-[#0B1D33]">
@@ -946,14 +959,20 @@ export function OrganizationDashboardPage() {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0] pt-4">
-          <button
-            type="button"
-            onClick={() => setShowRequestPanel((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#168B8B] hover:underline"
-          >
-            <Send className="h-3.5 w-3.5" />
-            Society not listed? Notify Administrator
-          </button>
+          {societyDirEnabled ? (
+            <button
+              type="button"
+              onClick={() => setShowRequestPanel((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#168B8B] hover:underline"
+            >
+              <Send className="h-3.5 w-3.5" />
+              Society not listed? Notify Administrator
+            </button>
+          ) : (
+            <span className="text-xs text-[#64748B]">
+              Enter your society, office, or fleet details manually.
+            </span>
+          )}
 
           <button
             type="submit"
@@ -966,7 +985,7 @@ export function OrganizationDashboardPage() {
       </form>
 
       {/* Submitted Society Requests Status Tracker */}
-      {myRequests.length > 0 && (
+      {societyDirEnabled && myRequests.length > 0 && (
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-3">
           <div className="flex items-center gap-2">
             <Clock className="h-4 w-4 text-[#168B8B]" />
@@ -1040,6 +1059,11 @@ export function OrganizationDashboardPage() {
       title={activeOrg ? activeOrg.name : 'Society, Office & Fleet Portal'}
       breadcrumb="Organization / Dashboard"
     >
+      <FeatureGate
+        flag="organizationPortal"
+        title="Society, Office & Fleet Portal"
+        description="The Organization & Society workspace is currently turned off by your administrator."
+      >
       <div className="space-y-6">
         {statusMsg && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
@@ -1052,7 +1076,7 @@ export function OrganizationDashboardPage() {
           </div>
         )}
 
-        {/* Quick Top Action Bar for Admins & Multi-Society Users */}
+        {/* Quick Top Action Bar for Multi-Society Users */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             {activeOrg && !isFormVisible && (
@@ -1063,26 +1087,6 @@ export function OrganizationDashboardPage() {
               >
                 <Plus className="h-3.5 w-3.5 text-[#168B8B]" />
                 Register / Search Another Society
-              </button>
-            )}
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCreateForm(false);
-                  setEditingDetails(false);
-                  setTab((prev) =>
-                    prev === 'directory_upload' ? 'overview' : 'directory_upload'
-                  );
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
-                  tab === 'directory_upload'
-                    ? 'bg-[#0B1D33] text-white'
-                    : 'border border-[#E2E8F0] bg-white text-[#0B1D33] hover:bg-slate-50'
-                }`}
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-[#168B8B]" />
-                Upload Societies (.xls / .xlsx / .csv)
               </button>
             )}
           </div>
@@ -1109,13 +1113,7 @@ export function OrganizationDashboardPage() {
           )}
         </div>
 
-        {tab === 'directory_upload' && isAdmin ? (
-          <SocietyDirectoryManager
-            onDirectoryUpdated={() => {
-              setFallbackDirectoryCache(null);
-            }}
-          />
-        ) : isFormVisible ? (
+        {isFormVisible ? (
           renderSocietyForm()
         ) : (
           activeOrg && (
@@ -1123,11 +1121,13 @@ export function OrganizationDashboardPage() {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-200/70 p-1">
                   {[
-                    { id: 'overview', label: 'Overview' },
-                    { id: 'vehicles', label: 'Vehicles & CSV Import' },
-                    { id: 'members', label: 'Members & Guards' },
-                    { id: 'guard', label: 'Security Guard Portal' },
-                  ].map((tItem) => (
+                    { id: 'overview', label: 'Overview', show: true },
+                    { id: 'vehicles', label: 'Vehicles & CSV Import', show: true },
+                    { id: 'members', label: 'Members & Guards', show: true },
+                    { id: 'guard', label: 'Security Guard Portal', show: guardPortalEnabled },
+                  ]
+                    .filter((tItem) => tItem.show)
+                    .map((tItem) => (
                     <button
                       key={tItem.id}
                       type="button"
@@ -1364,7 +1364,7 @@ export function OrganizationDashboardPage() {
                 </div>
               )}
 
-              {tab === 'guard' && (
+              {tab === 'guard' && guardPortalEnabled && (
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                   <form
                     onSubmit={handleGuardIncident}
@@ -1444,6 +1444,7 @@ export function OrganizationDashboardPage() {
           )
         )}
       </div>
+      </FeatureGate>
     </DashboardLayout>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -19,10 +19,26 @@ import {
   X,
   AlertCircle,
   RefreshCw,
+  CreditCard,
+  Sliders,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext.tsx';
+import { useFeatureFlags } from '../contexts/FeatureFlagsContext.tsx';
 import { useLanguage } from '../contexts/LanguageContext.tsx';
 import { NotificationBellControl } from '../components/NotificationCenter.tsx';
+import type { FeatureFlagKey } from '../types/index.ts';
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  flag?: FeatureFlagKey;
+}
+
+interface NavGroup {
+  group: string;
+  items: NavItem[];
+}
 
 export function DashboardLayout({
   children,
@@ -42,25 +58,140 @@ export function DashboardLayout({
     refreshUserSession,
     logout,
   } = useAuth();
+  const { isEnabled } = useFeatureFlags();
   const { t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [verificationMsg, setVerificationMsg] = useState('');
 
-  const ownerNav = [
-    { to: '/dashboard', label: t.dashboard.overview, icon: LayoutDashboard },
-    { to: '/dashboard/vehicles', label: t.dashboard.vehicles, icon: Car },
-    { to: '/dashboard/family', label: t.dashboard.family, icon: Users },
-    { to: '/dashboard/tags', label: t.dashboard.tags, icon: QrCode },
-    { to: '/activate-tag', label: t.dashboard.activate, icon: KeyRound },
-    { to: '/dashboard/alerts', label: t.dashboard.alerts, icon: Bell },
-    { to: '/dashboard/messages', label: t.dashboard.messages, icon: MessageSquare },
-    { to: '/dashboard/emergency', label: t.dashboard.emergency, icon: PhoneCall },
-    { to: '/dashboard/documents', label: t.dashboard.documents, icon: FileText },
-    { to: '/dashboard/orders', label: t.dashboard.orders, icon: ShoppingBag },
-    { to: '/dashboard/settings', label: t.dashboard.settings, icon: Settings },
-  ];
+  const navGroups: NavGroup[] = useMemo(() => {
+    const rawGroups: NavGroup[] = [
+      {
+        group: 'Core',
+        items: [
+          { to: '/dashboard', label: t.dashboard.overview, icon: LayoutDashboard },
+        ],
+      },
+      {
+        group: 'Garage & QR Tags',
+        items: [
+          { to: '/dashboard/vehicles', label: t.dashboard.vehicles, icon: Car },
+          { to: '/dashboard/tags', label: t.dashboard.tags, icon: QrCode },
+          {
+            to: '/activate-tag',
+            label: t.dashboard.activate,
+            icon: KeyRound,
+            flag: 'physicalStickerActivation',
+          },
+        ],
+      },
+      {
+        group: 'Alerts & Communication',
+        items: [
+          { to: '/dashboard/alerts', label: t.dashboard.alerts, icon: Bell },
+          {
+            to: '/dashboard/messages',
+            label: t.dashboard.messages,
+            icon: MessageSquare,
+            flag: 'anonymousChat',
+          },
+          {
+            to: '/dashboard/emergency',
+            label: t.dashboard.emergency,
+            icon: PhoneCall,
+            flag: 'emergencyAlerts',
+          },
+        ],
+      },
+      {
+        group: 'Sharing & Societies',
+        items: [
+          {
+            to: '/dashboard/family',
+            label: t.dashboard.family,
+            icon: Users,
+            flag: 'familySharing',
+          },
+          {
+            to: '/organization/dashboard',
+            label: t.dashboard.organization,
+            icon: Building2,
+            flag: 'organizationPortal',
+          },
+        ],
+      },
+      {
+        group: 'Billing & Preferences',
+        items: [
+          {
+            to: '/dashboard/documents',
+            label: t.dashboard.documents,
+            icon: FileText,
+            flag: 'vehicleDocumentsVault',
+          },
+          {
+            to: '/dashboard/orders',
+            label: t.dashboard.orders,
+            icon: ShoppingBag,
+            flag: 'storeOrders',
+          },
+          { to: '/dashboard/settings', label: t.dashboard.settings, icon: Settings },
+        ],
+      },
+    ];
+
+    return rawGroups
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((item) => !item.flag || isEnabled(item.flag)),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [isEnabled, t]);
+
+  const adminNavItems = useMemo(
+    () =>
+      isAdmin
+        ? [
+            {
+              to: '/admin',
+              label: isSuperAdmin ? 'Super Admin Console' : t.dashboard.admin,
+              icon: ShieldCheck,
+            },
+            {
+              to: '/admin/gateways',
+              label: 'Payment Gateways',
+              icon: CreditCard,
+            },
+            {
+              to: '/admin/flags',
+              label: 'Feature Flags',
+              icon: Sliders,
+            },
+            {
+              to: '/admin/societies',
+              label: 'Societies Directory',
+              icon: Building2,
+            },
+          ]
+        : [],
+    [isAdmin, isSuperAdmin, t.dashboard.admin]
+  );
+
+  const isNavItemActive = (to: string) => {
+    if (to === '/organization/dashboard') {
+      return location.pathname.startsWith('/organization');
+    }
+    if (to === '/admin') {
+      return (
+        location.pathname === '/admin' ||
+        location.pathname === '/admin/tags' ||
+        location.pathname === '/admin/users' ||
+        location.pathname === '/admin/system'
+      );
+    }
+    return location.pathname === to;
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -72,6 +203,68 @@ export function DashboardLayout({
     setVerificationMsg('Verification email sent. Check your inbox and click Refresh Status.');
   };
 
+  const renderSidebarNav = (closeDrawer?: () => void) => (
+    <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+      {navGroups.map((group) => (
+        <div key={group.group}>
+          <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            {group.group}
+          </p>
+          <div className="space-y-1">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = isNavItemActive(item.to);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  onClick={closeDrawer}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-[#FFC900] text-[#0B1D33] font-semibold'
+                      : 'text-slate-300 hover:bg-[#07182B] hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      {adminNavItems.length > 0 && (
+        <div className="border-t border-slate-800 pt-4">
+          <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-400">
+            Admin &amp; Platform Control
+          </p>
+          <div className="space-y-1">
+            {adminNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = isNavItemActive(item.to);
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  onClick={closeDrawer}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-[#FFC900] text-[#0B1D33] font-semibold'
+                      : 'text-slate-300 hover:bg-[#07182B] hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </nav>
+  );
+
   return (
     <div className="min-h-screen flex bg-[#F5F7FA] text-[#0B1D33]">
       {/* Desktop Sidebar */}
@@ -82,56 +275,7 @@ export function DashboardLayout({
           </Link>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {ownerNav.map((item) => {
-            const Icon = item.icon;
-            const active = location.pathname === item.to;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                  active
-                    ? 'bg-[#FFC900] text-[#0B1D33] font-semibold'
-                    : 'text-slate-300 hover:bg-[#07182B] hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </Link>
-            );
-          })}
-
-          <div className="my-4 border-t border-slate-800 pt-4 space-y-1">
-            <Link
-              to="/organization/dashboard"
-              className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                location.pathname.startsWith('/organization')
-                  ? 'bg-[#168B8B] text-white font-semibold'
-                  : 'text-slate-300 hover:bg-[#07182B] hover:text-white'
-              }`}
-            >
-              <Building2 className="h-4 w-4 shrink-0" />
-              <span className="truncate">{t.dashboard.organization}</span>
-            </Link>
-
-            {isAdmin && (
-              <Link
-                to="/admin"
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-                  location.pathname.startsWith('/admin')
-                    ? 'bg-[#FFC900] text-[#0B1D33] font-semibold'
-                    : 'text-slate-300 hover:bg-[#07182B] hover:text-white'
-                }`}
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" />
-                <span className="truncate">
-                  {isSuperAdmin ? 'Super Admin' : t.dashboard.admin}
-                </span>
-              </Link>
-            )}
-          </div>
-        </nav>
+        {renderSidebarNav()}
 
         <div className="border-t border-slate-800 p-4">
           <p className="truncate text-sm font-semibold text-white">
@@ -169,43 +313,7 @@ export function DashboardLayout({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-              {ownerNav.map((item) => {
-                const Icon = item.icon;
-                const active = location.pathname === item.to;
-                return (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    onClick={() => setSidebarOpen(false)}
-                    className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium ${
-                      active ? 'bg-[#FFC900] text-[#0B1D33] font-semibold' : 'text-slate-300'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span>{item.label}</span>
-                  </Link>
-                );
-              })}
-              <Link
-                to="/organization/dashboard"
-                onClick={() => setSidebarOpen(false)}
-                className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-300"
-              >
-                <Building2 className="h-4 w-4" />
-                <span>{t.dashboard.organization}</span>
-              </Link>
-              {isAdmin && (
-                <Link
-                  to="/admin"
-                  onClick={() => setSidebarOpen(false)}
-                  className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-300"
-                >
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>{isSuperAdmin ? 'Super Admin' : t.dashboard.admin}</span>
-                </Link>
-              )}
-            </nav>
+            {renderSidebarNav(() => setSidebarOpen(false))}
             <div className="border-t border-slate-800 p-4">
               <button
                 type="button"
@@ -244,12 +352,14 @@ export function DashboardLayout({
 
           <div className="flex items-center gap-2.5 shrink-0">
             <NotificationBellControl />
-            <Link
-              to="/order"
-              className="rounded-lg bg-[#FFC900] px-3.5 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] whitespace-nowrap"
-            >
-              Order QR
-            </Link>
+            {isEnabled('storeOrders') && (
+              <Link
+                to="/order"
+                className="rounded-lg bg-[#FFC900] px-3.5 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] whitespace-nowrap"
+              >
+                Order QR
+              </Link>
+            )}
           </div>
         </header>
 

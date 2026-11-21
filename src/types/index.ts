@@ -308,3 +308,63 @@ export interface SocietyRequestRecord {
   updatedAt?: unknown;
 }
 
+export type PaymentGatewayId = 'razorpay' | 'cashfree' | 'easebuzz' | 'google_upi';
+
+export type PaymentGatewayMode = 'sandbox' | 'live';
+
+export interface PublicPaymentGatewayInfo {
+  gatewayId: PaymentGatewayId;
+  name: string;
+  tagline: string;
+  enabled: boolean;
+  mode: PaymentGatewayMode;
+  configured: boolean;
+  supportsSdk: boolean;
+  publicConfig: {
+    keyId?: string;
+    upiId?: string;
+    merchantName?: string;
+    merchantCode?: string;
+  };
+}
+
+export interface AdminPaymentGatewayConfig {
+  gatewayId: PaymentGatewayId;
+  name: string;
+  tagline: string;
+  enabled: boolean;
+  mode: PaymentGatewayMode;
+  configured: boolean;
+  idLabel: string;
+  secretLabel: string;
+  supportsWebhookSecret: boolean;
+  primaryId: string;
+  secondaryName: string;
+  merchantCode: string;
+  hasSecret: boolean;
+  secretMasked: string;
+  hasWebhookSecret: boolean;
+  webhookSecretMasked: string;
+  webhookPath?: string;
+  envFallbackActive?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type FeatureFlagKey =
+  | 'storeOrders'
+  | 'digitalQrGeneration'
+  | 'physicalStickerActivation'
+  | 'anonymousChat'
+  | 'maskedCalling'
+  | 'emergencyAlerts'
+  | 'soundAndPopupNotifications'
+  | 'familySharing'
+  | 'organizationPortal'
+  | 'societyDirectoryAutocomplete'
+  | 'guardIncidentPortal'
+  | 'vehicleDocumentsVault'
+  | 'multiLanguageSwitcher';
+
+export type FeatureFlagsConfig = Record<FeatureFlagKey, boolean>;
+

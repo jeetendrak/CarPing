@@ -11,6 +11,8 @@ import {
 } from 'firebase/firestore';
 import { Send, ShieldCheck, RefreshCw, Copy, Volume2, VolumeX, BellRing } from 'lucide-react';
 import { db } from '../../services/firebase.ts';
+import { FeatureGate } from '../../components/FeatureGate.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { playNotificationSound } from '../../services/notificationSound.ts';
 import {
@@ -36,6 +38,8 @@ interface ConversationInfo {
 
 export function ConversationPage() {
   const { secureToken } = useParams<{ secureToken: string }>();
+  const { isEnabled } = useFeatureFlags();
+  const soundPopupsEnabled = isEnabled('soundAndPopupNotifications');
   const {
     soundEnabled,
     soundVolume,
@@ -344,27 +348,29 @@ export function ConversationPage() {
             Car<span className="text-[#FFC900]">Ping</span>
           </Link>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !soundEnabled;
-                setSoundEnabled(next);
-                if (next) void testSound('message');
-              }}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                soundEnabled
-                  ? 'border-slate-700 bg-[#07182B] text-[#FFC900]'
-                  : 'border-red-500/50 bg-red-950/60 text-red-200'
-              }`}
-              title={soundEnabled ? 'Mute reply sound' : 'Enable reply sound'}
-            >
-              {soundEnabled ? (
-                <Volume2 className="h-3.5 w-3.5" />
-              ) : (
-                <VolumeX className="h-3.5 w-3.5" />
-              )}
-              <span>{soundEnabled ? 'Sound On' : 'Muted'}</span>
-            </button>
+            {soundPopupsEnabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !soundEnabled;
+                  setSoundEnabled(next);
+                  if (next) void testSound('message');
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                  soundEnabled
+                    ? 'border-slate-700 bg-[#07182B] text-[#FFC900]'
+                    : 'border-red-500/50 bg-red-950/60 text-red-200'
+                }`}
+                title={soundEnabled ? 'Mute reply sound' : 'Enable reply sound'}
+              >
+                {soundEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
+                <span>{soundEnabled ? 'Sound On' : 'Muted'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleCopy}
@@ -386,7 +392,12 @@ export function ConversationPage() {
       </header>
 
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4 py-4">
-        {soundEnabled && !audioUnlocked && (
+        <FeatureGate
+          flag="anonymousChat"
+          title="Anonymous Visitor Chat"
+          description="Two-way anonymous visitor messaging is currently turned off by the platform administrator."
+        >
+        {soundPopupsEnabled && soundEnabled && !audioUnlocked && (
           <button
             type="button"
             onClick={() => void testSound('message')}
@@ -528,6 +539,7 @@ export function ConversationPage() {
             )}
           </>
         )}
+        </FeatureGate>
       </main>
     </div>
   );

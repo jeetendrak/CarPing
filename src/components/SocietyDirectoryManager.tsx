@@ -73,7 +73,8 @@ interface EditSocietyFormState {
 export function SocietyDirectoryManager({
   onDirectoryUpdated,
 }: SocietyDirectoryManagerProps) {
-  const { firebaseUser, isAdmin, getIdToken } = useAuth();
+  const { firebaseUser, isAdmin, isSuperAdmin, getIdToken } = useAuth();
+  const canManageDirectory = isAdmin || isSuperAdmin;
 
   // Directory list
   const [societies, setSocieties] = useState<SocietyDirectoryEntry[]>([]);
@@ -307,6 +308,7 @@ export function SocietyDirectoryManager({
   };
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canManageDirectory) return;
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMsg('');
@@ -330,7 +332,7 @@ export function SocietyDirectoryManager({
   };
 
   const handleImportParsedRows = async () => {
-    if (!parseResult || parseResult.rows.length === 0 || !firebaseUser) return;
+    if (!canManageDirectory || !parseResult || parseResult.rows.length === 0 || !firebaseUser) return;
     setImporting(true);
     setErrorMsg('');
     setNotice('');
@@ -765,6 +767,14 @@ export function SocietyDirectoryManager({
   }, [societies, dirSearch, selectedPincodeFilter]);
 
   const pendingRequests = requests.filter((r) => r.status === 'pending');
+
+  if (!canManageDirectory) {
+    return (
+      <div className="rounded-2xl border border-red-200 bg-white p-6 text-center text-xs text-red-700 font-semibold">
+        Admin or Super Admin authorization is required to upload or manage Master Societies Directory data.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

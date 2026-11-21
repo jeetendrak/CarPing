@@ -12,7 +12,9 @@ import {
 } from 'firebase/firestore';
 import { Send, CheckCircle2, MessageSquare } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
+import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { toEpochMillis } from '../../services/tagFallback.ts';
@@ -28,6 +30,7 @@ const SUGGESTED_REPLIES = [
 
 export function AlertsPage() {
   const { firebaseUser } = useAuth();
+  const { isEnabled } = useFeatureFlags();
   const [alerts, setAlerts] = useState<AlertRecord[]>([]);
   const [filter, setFilter] = useState<'all' | 'open' | 'resolved'>('all');
 
@@ -121,7 +124,7 @@ export function AlertsPage() {
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {a.conversationId && (
+                  {a.conversationId && isEnabled('anonymousChat') && (
                     <Link
                       to={`/dashboard/messages?conversationId=${encodeURIComponent(a.conversationId)}`}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-[#F5F7FA] px-3.5 py-2 text-xs font-bold text-[#0B1D33] hover:bg-slate-200"
@@ -281,6 +284,11 @@ export function MessagesPage() {
 
   return (
     <DashboardLayout title="Anonymous Inbox" breadcrumb="Dashboard / Messages">
+      <FeatureGate
+        flag="anonymousChat"
+        title="Anonymous Inbox"
+        description="Two-way anonymous messaging between QR visitors and vehicle owners is currently turned off by your administrator."
+      >
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden lg:col-span-4">
           <div className="border-b border-[#E2E8F0] px-4 py-3 font-display text-sm font-bold">
@@ -409,6 +417,7 @@ export function MessagesPage() {
           )}
         </div>
       </div>
+      </FeatureGate>
     </DashboardLayout>
   );
 }

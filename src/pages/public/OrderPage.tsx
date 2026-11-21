@@ -3,58 +3,35 @@ import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { CheckCircle2, CreditCard, Package, ShieldAlert } from 'lucide-react';
 import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
-import type { CatalogProduct } from '../../types/index.ts';
+import { FeatureGate } from '../../components/FeatureGate.tsx';
+import type { CatalogProduct, PaymentGatewayId, PublicPaymentGatewayInfo } from '../../types/index.ts';
 import { QrSticker } from '../../components/QrSticker.tsx';
 import {
   DEFAULT_CATALOG_PRODUCTS,
-  FULLSTACK_APP_ORIGIN,
   isJsonResponse,
 } from '../../services/tagFallback.ts';
-
-interface RazorpayPaymentSuccess {
-  razorpay_payment_id: string;
-  razorpay_order_id: string;
-  razorpay_signature: string;
-}
-
-interface RazorpayInstance {
-  open: () => void;
-  on: (event: string, callback: (resp: { error?: { description?: string } }) => void) => void;
-}
-
-declare global {
-  interface Window {
-    Razorpay?: new (options: Record<string, unknown>) => RazorpayInstance;
-  }
-}
-
-let razorpayScriptPromise: Promise<boolean> | null = null;
-
-function loadRazorpayCheckoutScript(): Promise<boolean> {
-  if (typeof window !== 'undefined' && window.Razorpay) {
-    return Promise.resolve(true);
-  }
-  if (!razorpayScriptPromise) {
-    razorpayScriptPromise = new Promise((resolve) => {
-      const script = document.createElement('script');
-      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      script.async = true;
-      script.onload = () => resolve(Boolean(window.Razorpay));
-      script.onerror = () => {
-        razorpayScriptPromise = null;
-        resolve(false);
-      };
-      document.body.appendChild(script);
-    });
-  }
-  return razorpayScriptPromise;
-}
+import {
+  createGatewayOrder,
+  fetchAvailablePaymentGateways,
+  runCashfreeSdkModal,
+  runRazorpaySdkModal,
+  type CheckoutOrderResponse,
+  type VerifiedPaymentResult,
+} from '../../services/digitalQrPayment.ts';
+import {
+  InteractiveGatewayModal,
+  PaymentGatewaySelector,
+} from '../../components/PaymentGatewayCheckout.tsx';
 
 export function OrderPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { firebaseUser, getIdToken } = useAuth();
   const [products, setProducts] = useState<CatalogProduct[]>(DEFAULT_CATALOG_PRODUCTS);
+  const [gateways, setGateways] = useState<PublicPaymentGatewayInfo[]>([]);
+  const [selectedGateway, setSelectedGateway] = useState<PaymentGatewayId | ''>('');
+  const [loadingGateways, setLoadingGateways] = useState(true);
+  const [interactiveOrder, setInteractiveOrder] = useState<CheckoutOrderResponse | null>(null);
   const [selectedId, setSelectedId] = useState(
     searchParams.get('product') || 'prod_physical_car'
   );
@@ -85,16 +62,45 @@ export function OrderPage() {
     fetch('/api/catalog')
       .then(async (r) => {
         if (!r.ok || !isJsonResponse(r)) return;
-        const d = (await r.json()) as { products?: CatalogProduct[] };
+        const d = (await r.json()) as {
+          products?: CatalogProduct[];
+          paymentGateways?: PublicPaymentGatewayInfo[];
+        };
         if (Array.isArray(d.products) && d.products.length > 0) {
           setProducts(d.products);
         }
+        if (Array.isArray(d.paymentGateways) && d.paymentGateways.length > 0) {
+          setGateways(d.paymentGateways);
+          const first = d.paymentGateways.find((g) => g.enabled);
+          if (first) setSelectedGateway(first.gatewayId);
+          setLoadingGateways(false);
+          return;
+        }
       })
       .catch(() => {});
+
+    fetchAvailablePaymentGateways()
+      .then((res) => {
+        setGateways(res.gateways);
+        const first = res.gateways.find((g) => g.enabled);
+        if (first) setSelectedGateway((prev) => prev || first.gatewayId);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingGateways(false));
   }, []);
 
   const selectedProduct =
     products.find((p) => p.id === selectedId) || products[0];
+
+  const handleVerifiedResult = (res: VerifiedPaymentResult) => {
+    setInteractiveOrder(null);
+    setOrderResult({
+      orderId: res.orderId,
+      invoiceNumber: res.invoiceNumber,
+      totalAmount: res.totalAmount,
+      provisionedTags: res.provisionedTags || [],
+    });
+  };
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,141 +109,45 @@ export function OrderPage() {
       return;
     }
     if (!selectedProduct) return;
+    if (!selectedGateway) {
+      setError('No payment gateway is currently enabled by the administrator.');
+      return;
+    }
 
     setSubmitting(true);
     setError('');
     try {
-      const idToken = await getIdToken();
-      if (!idToken) throw new Error('Authentication session expired. Please sign in again.');
+      const order = await createGatewayOrder({
+        productId: selectedProduct.id,
+        quantity,
+        gateway: selectedGateway,
+        shippingDetails: shipping,
+        getIdToken,
+      });
 
-      const createRes = await fetch('/api/orders/checkout', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
+      if (order.gateway === 'google_upi' || order.gateway === 'easebuzz') {
+        setInteractiveOrder(order);
+        setSubmitting(false);
+        return;
+      }
+
+      if (order.gateway === 'cashfree') {
+        const verified = await runCashfreeSdkModal({ order, getIdToken });
+        handleVerifiedResult(verified);
+        return;
+      }
+
+      const verified = await runRazorpaySdkModal({
+        order,
+        description: `${selectedProduct.name} × ${quantity}`,
+        prefill: {
+          name: shipping.fullName || firebaseUser.displayName || undefined,
+          email: firebaseUser.email || undefined,
+          contact: shipping.phone || undefined,
         },
-        body: JSON.stringify({
-          productId: selectedProduct.id,
-          quantity,
-          shippingDetails: shipping,
-        }),
+        getIdToken,
       });
-      if (!isJsonResponse(createRes)) {
-        throw new Error(
-          `Razorpay payment checkout requires the full-stack server API. Please complete your order on ${FULLSTACK_APP_ORIGIN}/order`
-        );
-      }
-
-      const createData = (await createRes.json()) as {
-        orderId?: string;
-        invoiceNumber?: string;
-        totalAmount?: number;
-        razorpayConfigured?: boolean;
-        razorpayKeyId?: string | null;
-        razorpayOrderId?: string | null;
-        devTestCheckoutAvailable?: boolean;
-        error?: string;
-      };
-      if (!createRes.ok || !createData.orderId) {
-        throw new Error(createData.error || 'Could not initiate order.');
-      }
-
-      if (!createData.razorpayConfigured && !createData.devTestCheckoutAvailable) {
-        throw new Error(
-          'Payment gateway is not configured on this production server.'
-        );
-      }
-
-      let verifyPayload: Record<string, unknown>;
-
-      if (createData.razorpayConfigured) {
-        if (!createData.razorpayKeyId || !createData.razorpayOrderId) {
-          throw new Error('Razorpay payment order could not be initialized.');
-        }
-        const loaded = await loadRazorpayCheckoutScript();
-        if (!loaded || !window.Razorpay) {
-          throw new Error(
-            'Unable to load Razorpay Checkout SDK. Please check your internet connection and retry.'
-          );
-        }
-
-        const rzpPayment = await new Promise<RazorpayPaymentSuccess>((resolve, reject) => {
-          const rzp = new window.Razorpay!({
-            key: createData.razorpayKeyId,
-            amount: Math.round((createData.totalAmount || 0) * 100),
-            currency: 'INR',
-            name: 'CarPing',
-            description: `${selectedProduct.name} × ${quantity}`,
-            order_id: createData.razorpayOrderId,
-            prefill: {
-              name: shipping.fullName || firebaseUser.displayName || undefined,
-              email: firebaseUser.email || undefined,
-              contact: shipping.phone || undefined,
-            },
-            theme: { color: '#0B1D33' },
-            handler: (response: RazorpayPaymentSuccess) => resolve(response),
-            modal: {
-              ondismiss: () => reject(new Error('Payment cancelled before completion.')),
-            },
-          });
-
-          rzp.on('payment.failed', (failureResp) => {
-            reject(
-              new Error(
-                failureResp?.error?.description || 'Razorpay payment failed. Please retry.'
-              )
-            );
-          });
-          rzp.open();
-        });
-
-        verifyPayload = {
-          orderId: createData.orderId,
-          mode: 'razorpay',
-          razorpay_order_id: rzpPayment.razorpay_order_id,
-          razorpay_payment_id: rzpPayment.razorpay_payment_id,
-          razorpay_signature: rzpPayment.razorpay_signature,
-        };
-      } else {
-        verifyPayload = {
-          orderId: createData.orderId,
-          mode: 'dev_test',
-        };
-      }
-
-      const verifyRes = await fetch('/api/payments/verify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify(verifyPayload),
-      });
-      if (!isJsonResponse(verifyRes)) {
-        throw new Error(
-          `Payment verification endpoint unavailable on static hosting. Complete checkout via ${FULLSTACK_APP_ORIGIN}/order`
-        );
-      }
-      const verifyData = (await verifyRes.json()) as {
-        success?: boolean;
-        provisionedTags?: Array<{
-          tagId: string;
-          tagType: string;
-          publicToken: string;
-          activationPinFormatted?: string;
-        }>;
-        error?: string;
-      };
-      if (!verifyRes.ok) {
-        throw new Error(verifyData.error || 'Payment verification failed.');
-      }
-
-      setOrderResult({
-        orderId: createData.orderId,
-        invoiceNumber: createData.invoiceNumber || createData.orderId,
-        totalAmount: createData.totalAmount || 0,
-        provisionedTags: verifyData.provisionedTags || [],
-      });
+      handleVerifiedResult(verified);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Checkout failed');
     } finally {
@@ -316,17 +226,22 @@ export function OrderPage() {
 
   return (
     <PublicLayout>
-      <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#168B8B]">
-            Buy CarPing QR
-          </p>
-          <h1 className="mt-2 font-display text-3xl font-extrabold text-[#0B1D33]">
-            Order Physical Stickers or Instant Digital QR
-          </h1>
-        </div>
+      <FeatureGate
+        flag="storeOrders"
+        title="Online QR Store is Paused"
+        description="The online QR tag store has been temporarily disabled by your platform administrator."
+      >
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#168B8B]">
+              Buy CarPing QR
+            </p>
+            <h1 className="mt-2 font-display text-3xl font-extrabold text-[#0B1D33]">
+              Order Physical Stickers or Instant Digital QR
+            </h1>
+          </div>
 
-        <form onSubmit={handleCheckout} className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12">
+          <form onSubmit={handleCheckout} className="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12">
           <div className="space-y-6 lg:col-span-7">
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-6">
               <h2 className="font-display text-lg font-bold text-[#0B1D33]">
@@ -503,6 +418,15 @@ export function OrderPage() {
                 </div>
               )}
 
+              <div className="mt-5 border-t border-[#E2E8F0] pt-4">
+                <PaymentGatewaySelector
+                  gateways={gateways}
+                  selectedGateway={selectedGateway}
+                  onSelect={setSelectedGateway}
+                  loading={loadingGateways}
+                />
+              </div>
+
               {error && (
                 <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
@@ -512,7 +436,7 @@ export function OrderPage() {
 
               <button
                 type="submit"
-                disabled={submitting || !selectedProduct}
+                disabled={submitting || !selectedProduct || !selectedGateway}
                 className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#FFC900] px-5 py-3.5 text-sm font-bold text-[#0B1D33] hover:bg-[#eab800] disabled:opacity-60"
               >
                 <CreditCard className="h-4 w-4" />
@@ -524,12 +448,21 @@ export function OrderPage() {
               </button>
 
               <p className="mt-3 text-center text-xs text-[#64748B]">
-                Powered by Razorpay (UPI, Cards, NetBanking) when live credentials are configured; otherwise uses verified test checkout in Development Mode.
+                Supports Admin-enabled gateways: Razorpay, Cashfree, Easebuzz, and Google Pay / Direct UPI.
               </p>
             </div>
           </div>
         </form>
       </div>
+      </FeatureGate>
+      {interactiveOrder && (
+        <InteractiveGatewayModal
+          order={interactiveOrder}
+          getIdToken={getIdToken}
+          onSuccess={handleVerifiedResult}
+          onClose={() => setInteractiveOrder(null)}
+        />
+      )}
     </PublicLayout>
   );
 }

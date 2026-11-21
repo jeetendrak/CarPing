@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { useAuth } from './AuthContext.tsx';
+import { useFeatureFlags } from './FeatureFlagsContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../services/firebase.ts';
 import { toEpochMillis } from '../services/tagFallback.ts';
 import {
@@ -83,6 +84,8 @@ const NotificationContext = createContext<NotificationContextValue | null>(null)
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
   const { firebaseUser, privateProfile } = useAuth();
+  const { isEnabled } = useFeatureFlags();
+  const soundAndPopupsEnabled = isEnabled('soundAndPopupNotifications');
   const [notifications, setNotifications] = useState<LiveNotificationItem[]>([]);
   const [activePopups, setActivePopups] = useState<LiveNotificationItem[]>([]);
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isSoundEnabledStored());
@@ -100,9 +103,17 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const soundEnabledRef = useRef(soundEnabled);
   const soundVolumeRef = useRef(soundVolume);
+  const soundAndPopupsFlagRef = useRef(soundAndPopupsEnabled);
   const activeConversationIdRef = useRef<string | null>(null);
   const inAppAlertsEnabledRef = useRef(true);
   const emergencyEnabledRef = useRef(true);
+
+  useEffect(() => {
+    soundAndPopupsFlagRef.current = soundAndPopupsEnabled;
+    if (!soundAndPopupsEnabled) {
+      setActivePopups([]);
+    }
+  }, [soundAndPopupsEnabled]);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -189,7 +200,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         return [item, ...prev].slice(0, 40);
       });
 
-      if (input.showPopup !== false) {
+      if (input.showPopup !== false && soundAndPopupsFlagRef.current) {
         setActivePopups((prev) => {
           const filtered = prev.filter((p) => p.id !== id);
           return [item, ...filtered].slice(0, 4);
@@ -206,13 +217,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         );
       }
 
-      if (input.playSound !== false && soundEnabledRef.current) {
+      if (input.playSound !== false && soundEnabledRef.current && soundAndPopupsFlagRef.current) {
         void playNotificationSound(input.kind, soundVolumeRef.current).then((ok) => {
           if (ok) setAudioUnlocked(true);
         });
       }
 
-      maybeTriggerDesktopNotification(item);
+      if (soundAndPopupsFlagRef.current) {
+        maybeTriggerDesktopNotification(item);
+      }
     },
     [dismissPopup, maybeTriggerDesktopNotification]
   );
@@ -423,7 +436,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
             if (isChatCurrentlyOpen) {
               // Chat window is already open & visible: play sound only, suppress popup
-              if (soundEnabledRef.current) {
+              if (soundEnabledRef.current && soundAndPopupsFlagRef.current) {
                 void playNotificationSound('message', soundVolumeRef.current).then((ok) => {
                   if (ok) setAudioUnlocked(true);
                 });

@@ -1,3 +1,4 @@
+import type { PaymentGatewayId, PublicPaymentGatewayInfo } from '../types/index.ts';
 import { FULLSTACK_APP_ORIGIN, isJsonResponse } from './tagFallback.ts';
 
 interface RazorpayPaymentSuccess {
@@ -11,13 +12,76 @@ interface RazorpayInstance {
   on: (event: string, callback: (resp: { error?: { description?: string } }) => void) => void;
 }
 
+interface CashfreeInstance {
+  checkout: (options: {
+    paymentSessionId: string;
+    redirectTarget?: '_modal' | '_self' | '_blank';
+  }) => Promise<{
+    error?: { message?: string };
+    redirect?: boolean;
+    paymentDetails?: { paymentMessage?: string };
+  }>;
+}
+
 declare global {
   interface Window {
     Razorpay?: new (options: Record<string, unknown>) => RazorpayInstance;
+    Cashfree?: (options: { mode: 'sandbox' | 'production' }) => CashfreeInstance;
   }
 }
 
+export interface CheckoutOrderResponse {
+  success: boolean;
+  orderId: string;
+  invoiceNumber: string;
+  totalAmount: number;
+  currency: string;
+  gateway: PaymentGatewayId;
+  gatewayConfigured: boolean;
+  gatewayMode: 'sandbox' | 'live';
+  razorpay?: {
+    configured: boolean;
+    keyId: string | null;
+    orderId: string | null;
+  } | null;
+  cashfree?: {
+    configured: boolean;
+    mode: 'sandbox' | 'production';
+    orderId: string;
+    paymentSessionId: string | null;
+  } | null;
+  easebuzz?: {
+    configured: boolean;
+    mode: 'sandbox' | 'live';
+    accessKey: string | null;
+    paymentUrl: string | null;
+  } | null;
+  googleUpi?: {
+    configured: boolean;
+    upiId: string;
+    merchantName: string;
+    merchantCode: string;
+    upiUri: string;
+  } | null;
+  devTestCheckoutAvailable: boolean;
+}
+
+export interface VerifiedPaymentResult {
+  orderId: string;
+  invoiceNumber: string;
+  totalAmount: number;
+  provider: string;
+  paymentId?: string;
+  provisionedTags: Array<{
+    tagId: string;
+    tagType: string;
+    publicToken: string;
+    activationPinFormatted?: string;
+  }>;
+}
+
 let razorpaySdkPromise: Promise<boolean> | null = null;
+let cashfreeSdkPromise: Promise<boolean> | null = null;
 
 export function loadRazorpaySdk(): Promise<boolean> {
   if (typeof window !== 'undefined' && window.Razorpay) {
@@ -39,18 +103,53 @@ export function loadRazorpaySdk(): Promise<boolean> {
   return razorpaySdkPromise;
 }
 
-export async function payForDigitalQrTag(params: {
-  tagId: string;
-  getIdToken: () => Promise<string | null>;
-  userEmail?: string | null;
-  userName?: string | null;
-}): Promise<{
-  orderId: string;
-  invoiceNumber: string;
-  totalAmount: number;
+export function loadCashfreeSdk(): Promise<boolean> {
+  if (typeof window !== 'undefined' && window.Cashfree) {
+    return Promise.resolve(true);
+  }
+  if (!cashfreeSdkPromise) {
+    cashfreeSdkPromise = new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+      script.async = true;
+      script.onload = () => resolve(Boolean(window.Cashfree));
+      script.onerror = () => {
+        cashfreeSdkPromise = null;
+        resolve(false);
+      };
+      document.body.appendChild(script);
+    });
+  }
+  return cashfreeSdkPromise;
+}
+
+export async function fetchAvailablePaymentGateways(): Promise<{
+  gateways: PublicPaymentGatewayInfo[];
+  devTestCheckoutAvailable: boolean;
 }> {
-  const { tagId, getIdToken, userEmail, userName } = params;
-  const idToken = await getIdToken();
+  const res = await fetch('/api/payments/gateways');
+  if (!res.ok || !isJsonResponse(res)) {
+    return { gateways: [], devTestCheckoutAvailable: false };
+  }
+  const data = (await res.json()) as {
+    gateways?: PublicPaymentGatewayInfo[];
+    devTestCheckoutAvailable?: boolean;
+  };
+  return {
+    gateways: Array.isArray(data.gateways) ? data.gateways : [],
+    devTestCheckoutAvailable: Boolean(data.devTestCheckoutAvailable),
+  };
+}
+
+export async function createGatewayOrder(params: {
+  productId: string;
+  quantity: number;
+  gateway: PaymentGatewayId;
+  tagId?: string;
+  shippingDetails?: Record<string, string>;
+  getIdToken: () => Promise<string | null>;
+}): Promise<CheckoutOrderResponse> {
+  const idToken = await params.getIdToken();
   if (!idToken) {
     throw new Error('Authentication session expired. Please sign in again.');
   }
@@ -62,94 +161,39 @@ export async function payForDigitalQrTag(params: {
       Authorization: `Bearer ${idToken}`,
     },
     body: JSON.stringify({
-      productId: 'prod_digital_qr',
-      quantity: 1,
-      tagId,
+      productId: params.productId,
+      quantity: params.quantity,
+      gateway: params.gateway,
+      ...(params.tagId ? { tagId: params.tagId } : {}),
       shippingDetails: {
-        targetTagId: tagId,
+        ...(params.shippingDetails || {}),
+        ...(params.tagId ? { targetTagId: params.tagId } : {}),
       },
     }),
   });
 
   if (!isJsonResponse(createRes)) {
     throw new Error(
-      `Razorpay payment checkout requires the full-stack server API. Please complete payment at ${FULLSTACK_APP_ORIGIN}/dashboard/tags`
+      `Payment checkout requires the full-stack server API. Complete payment on ${FULLSTACK_APP_ORIGIN}`
     );
   }
 
-  const createData = (await createRes.json()) as {
-    orderId?: string;
-    invoiceNumber?: string;
-    totalAmount?: number;
-    razorpayConfigured?: boolean;
-    razorpayKeyId?: string | null;
-    razorpayOrderId?: string | null;
-    devTestCheckoutAvailable?: boolean;
-    error?: string;
-  };
-
-  if (!createRes.ok || !createData.orderId) {
-    throw new Error(createData.error || 'Could not initiate payment for Digital QR tag.');
+  const data = (await createRes.json()) as CheckoutOrderResponse & { error?: string };
+  if (!createRes.ok || !data.orderId) {
+    throw new Error(data.error || 'Could not initiate payment order.');
   }
+  return data;
+}
 
-  if (!createData.razorpayConfigured && !createData.devTestCheckoutAvailable) {
-    throw new Error('Payment gateway is not configured on this server.');
-  }
-
-  let verifyPayload: Record<string, unknown>;
-
-  if (createData.razorpayConfigured) {
-    if (!createData.razorpayKeyId || !createData.razorpayOrderId) {
-      throw new Error('Razorpay payment order could not be initialized.');
-    }
-    const loaded = await loadRazorpaySdk();
-    if (!loaded || !window.Razorpay) {
-      throw new Error(
-        'Unable to load Razorpay Checkout SDK. Please check your internet connection and retry.'
-      );
-    }
-
-    const rzpPayment = await new Promise<RazorpayPaymentSuccess>((resolve, reject) => {
-      const rzp = new window.Razorpay!({
-        key: createData.razorpayKeyId,
-        amount: Math.round((createData.totalAmount || 149) * 100),
-        currency: 'INR',
-        name: 'CarPing',
-        description: `Digital CarPing QR Activation (${tagId})`,
-        order_id: createData.razorpayOrderId,
-        prefill: {
-          name: userName || undefined,
-          email: userEmail || undefined,
-        },
-        theme: { color: '#0B1D33' },
-        handler: (response: RazorpayPaymentSuccess) => resolve(response),
-        modal: {
-          ondismiss: () => reject(new Error('Payment cancelled before completion.')),
-        },
-      });
-
-      rzp.on('payment.failed', (failureResp) => {
-        reject(
-          new Error(
-            failureResp?.error?.description || 'Razorpay payment failed. Please retry.'
-          )
-        );
-      });
-      rzp.open();
-    });
-
-    verifyPayload = {
-      orderId: createData.orderId,
-      mode: 'razorpay',
-      razorpay_order_id: rzpPayment.razorpay_order_id,
-      razorpay_payment_id: rzpPayment.razorpay_payment_id,
-      razorpay_signature: rzpPayment.razorpay_signature,
-    };
-  } else {
-    verifyPayload = {
-      orderId: createData.orderId,
-      mode: 'dev_test',
-    };
+export async function verifyGatewayPayment(params: {
+  payload: Record<string, unknown>;
+  invoiceNumber?: string;
+  totalAmount?: number;
+  getIdToken: () => Promise<string | null>;
+}): Promise<VerifiedPaymentResult> {
+  const idToken = await params.getIdToken();
+  if (!idToken) {
+    throw new Error('Authentication session expired. Please sign in again.');
   }
 
   const verifyRes = await fetch('/api/payments/verify', {
@@ -158,17 +202,21 @@ export async function payForDigitalQrTag(params: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify(verifyPayload),
+    body: JSON.stringify(params.payload),
   });
 
   if (!isJsonResponse(verifyRes)) {
     throw new Error(
-      `Payment verification endpoint unavailable on static hosting. Complete payment at ${FULLSTACK_APP_ORIGIN}/dashboard/tags`
+      `Payment verification endpoint unavailable on static hosting. Complete checkout via ${FULLSTACK_APP_ORIGIN}`
     );
   }
 
   const verifyData = (await verifyRes.json()) as {
     success?: boolean;
+    orderId?: string;
+    paymentId?: string;
+    provider?: string;
+    provisionedTags?: VerifiedPaymentResult['provisionedTags'];
     error?: string;
   };
   if (!verifyRes.ok) {
@@ -176,8 +224,175 @@ export async function payForDigitalQrTag(params: {
   }
 
   return {
-    orderId: createData.orderId,
-    invoiceNumber: createData.invoiceNumber || createData.orderId,
-    totalAmount: createData.totalAmount || 149,
+    orderId: verifyData.orderId || String(params.payload.orderId || ''),
+    invoiceNumber: params.invoiceNumber || String(params.payload.orderId || ''),
+    totalAmount: params.totalAmount || 0,
+    provider: verifyData.provider || String(params.payload.mode || 'verified'),
+    paymentId: verifyData.paymentId,
+    provisionedTags: verifyData.provisionedTags || [],
+  };
+}
+
+export async function runRazorpaySdkModal(params: {
+  order: CheckoutOrderResponse;
+  description: string;
+  prefill?: { name?: string; email?: string; contact?: string };
+  getIdToken: () => Promise<string | null>;
+}): Promise<VerifiedPaymentResult> {
+  const { order, description, prefill, getIdToken } = params;
+  if (!order.razorpay?.configured || !order.razorpay.keyId || !order.razorpay.orderId) {
+    if (!order.devTestCheckoutAvailable) {
+      throw new Error('Razorpay credentials are not configured on this server.');
+    }
+    return verifyGatewayPayment({
+      payload: { orderId: order.orderId, mode: 'dev_test' },
+      invoiceNumber: order.invoiceNumber,
+      totalAmount: order.totalAmount,
+      getIdToken,
+    });
+  }
+
+  const loaded = await loadRazorpaySdk();
+  if (!loaded || !window.Razorpay) {
+    throw new Error(
+      'Unable to load Razorpay Checkout SDK. Check your connection and retry.'
+    );
+  }
+
+  const rzpPayment = await new Promise<RazorpayPaymentSuccess>((resolve, reject) => {
+    const rzp = new window.Razorpay!({
+      key: order.razorpay!.keyId,
+      amount: Math.round(order.totalAmount * 100),
+      currency: 'INR',
+      name: 'CarPing',
+      description,
+      order_id: order.razorpay!.orderId,
+      prefill: {
+        name: prefill?.name || undefined,
+        email: prefill?.email || undefined,
+        contact: prefill?.contact || undefined,
+      },
+      theme: { color: '#0B1D33' },
+      handler: (response: RazorpayPaymentSuccess) => resolve(response),
+      modal: {
+        ondismiss: () => reject(new Error('Payment cancelled before completion.')),
+      },
+    });
+    rzp.on('payment.failed', (failureResp) => {
+      reject(
+        new Error(failureResp?.error?.description || 'Razorpay payment failed. Please retry.')
+      );
+    });
+    rzp.open();
+  });
+
+  return verifyGatewayPayment({
+    payload: {
+      orderId: order.orderId,
+      mode: 'razorpay',
+      razorpay_order_id: rzpPayment.razorpay_order_id,
+      razorpay_payment_id: rzpPayment.razorpay_payment_id,
+      razorpay_signature: rzpPayment.razorpay_signature,
+    },
+    invoiceNumber: order.invoiceNumber,
+    totalAmount: order.totalAmount,
+    getIdToken,
+  });
+}
+
+export async function runCashfreeSdkModal(params: {
+  order: CheckoutOrderResponse;
+  getIdToken: () => Promise<string | null>;
+}): Promise<VerifiedPaymentResult> {
+  const { order, getIdToken } = params;
+  if (!order.cashfree?.configured || !order.cashfree.paymentSessionId) {
+    if (!order.devTestCheckoutAvailable) {
+      throw new Error('Cashfree credentials are not configured on this server.');
+    }
+    return verifyGatewayPayment({
+      payload: {
+        orderId: order.orderId,
+        mode: 'cashfree',
+        cashfreeOrderId: order.orderId,
+      },
+      invoiceNumber: order.invoiceNumber,
+      totalAmount: order.totalAmount,
+      getIdToken,
+    });
+  }
+
+  const loaded = await loadCashfreeSdk();
+  if (!loaded || !window.Cashfree) {
+    throw new Error('Unable to load Cashfree Checkout SDK.');
+  }
+
+  const cashfree = window.Cashfree({
+    mode: order.cashfree.mode === 'production' ? 'production' : 'sandbox',
+  });
+  const cfResult = await cashfree.checkout({
+    paymentSessionId: order.cashfree.paymentSessionId,
+    redirectTarget: '_modal',
+  });
+
+  if (cfResult.error) {
+    throw new Error(cfResult.error.message || 'Cashfree payment cancelled or failed.');
+  }
+
+  return verifyGatewayPayment({
+    payload: {
+      orderId: order.orderId,
+      mode: 'cashfree',
+      cashfreeOrderId: order.cashfree.orderId || order.orderId,
+    },
+    invoiceNumber: order.invoiceNumber,
+    totalAmount: order.totalAmount,
+    getIdToken,
+  });
+}
+
+export async function payForDigitalQrTag(params: {
+  tagId: string;
+  gateway?: PaymentGatewayId;
+  getIdToken: () => Promise<string | null>;
+  userEmail?: string | null;
+  userName?: string | null;
+}): Promise<{
+  orderId: string;
+  invoiceNumber: string;
+  totalAmount: number;
+}> {
+  const order = await createGatewayOrder({
+    productId: 'prod_digital_qr',
+    quantity: 1,
+    gateway: params.gateway || 'razorpay',
+    tagId: params.tagId,
+    getIdToken: params.getIdToken,
+  });
+
+  if (order.gateway === 'cashfree') {
+    const verified = await runCashfreeSdkModal({
+      order,
+      getIdToken: params.getIdToken,
+    });
+    return {
+      orderId: verified.orderId,
+      invoiceNumber: verified.invoiceNumber,
+      totalAmount: verified.totalAmount,
+    };
+  }
+
+  const verified = await runRazorpaySdkModal({
+    order,
+    description: `Digital CarPing QR Activation (${params.tagId})`,
+    prefill: {
+      name: params.userName || undefined,
+      email: params.userEmail || undefined,
+    },
+    getIdToken: params.getIdToken,
+  });
+  return {
+    orderId: verified.orderId,
+    invoiceNumber: verified.invoiceNumber,
+    totalAmount: verified.totalAmount,
   };
 }

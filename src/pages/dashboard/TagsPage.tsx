@@ -41,12 +41,16 @@ import {
   toEpochMillis,
   updateTagStatusDirect,
 } from '../../services/tagFallback.ts';
-import { payForDigitalQrTag } from '../../services/digitalQrPayment.ts';
+import { DigitalQrPayModal } from '../../components/PaymentGatewayCheckout.tsx';
+import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import type { OrderRecord, QrTag, TagStatus, Vehicle, VehicleType } from '../../types/index.ts';
 import { QrSticker } from '../../components/QrSticker.tsx';
 
 export function TagsPage() {
   const { firebaseUser, profile, getIdToken } = useAuth();
+  const { isEnabled } = useFeatureFlags();
+  const digitalQrEnabled = isEnabled('digitalQrGeneration');
+  const physicalActivationEnabled = isEnabled('physicalStickerActivation');
   const [tags, setTags] = useState<QrTag[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [vehiclesLoaded, setVehiclesLoaded] = useState(false);
@@ -69,6 +73,7 @@ export function TagsPage() {
 
   const [generatingDigital, setGeneratingDigital] = useState(false);
   const [payingTagId, setPayingTagId] = useState('');
+  const [payModalTag, setPayModalTag] = useState<QrTag | null>(null);
   const [busyTag, setBusyTag] = useState('');
   const [confirmRevokeTagId, setConfirmRevokeTagId] = useState<string | null>(null);
   const [confirmDeleteTagId, setConfirmDeleteTagId] = useState<string | null>(null);
@@ -448,11 +453,10 @@ export function TagsPage() {
     setError('');
     setNotice('');
     try {
-      let effectiveVehicleId: string | null = tag.vehicleId || null;
+      let effectiveTag = tag;
 
       if (tag.status === 'revoked') {
         const restored = await restoreRevokedTag(tag);
-        effectiveVehicleId = restored.vehicleId;
         if (statusFilter === 'revoked') {
           setStatusFilter('active');
         }
@@ -470,39 +474,19 @@ export function TagsPage() {
               paymentStatus: 'paid',
             });
           }
+          setPayingTagId('');
           return;
         }
-      }
-
-      const res = await payForDigitalQrTag({
-        tagId: tag.tagId,
-        getIdToken,
-        userEmail: firebaseUser.email,
-        userName: profile?.fullName || firebaseUser.displayName,
-      });
-
-      const hasValidVehicle = Boolean(
-        effectiveVehicleId && (!vehiclesLoaded || vehiclesById.has(effectiveVehicleId))
-      );
-
-      if (hasValidVehicle) {
-        setNotice(
-          `Payment confirmed (Invoice ${res.invoiceNumber})! Digital QR ${tag.tagId} is now Active and scannable.`
-        );
-      } else {
-        setNotice(
-          `Payment confirmed (Invoice ${res.invoiceNumber})! Attach a vehicle to Digital QR ${tag.tagId} to start receiving scans.`
-        );
-        openAttachModal({
+        effectiveTag = {
           ...tag,
-          vehicleId: undefined,
-          paymentStatus: 'paid',
-          status: 'pending_activation',
-        });
+          vehicleId: restored.vehicleId || undefined,
+          status: restored.status,
+        };
       }
+
+      setPayModalTag(effectiveTag);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Payment failed');
-    } finally {
+      setError(err instanceof Error ? err.message : 'Payment setup failed');
       setPayingTagId('');
     }
   };
@@ -644,26 +628,30 @@ export function TagsPage() {
             Generate a Digital QR tag (1 per vehicle, activated upon payment), attach it to a vehicle, or activate a physical sticker PIN.
           </p>
           <div className="flex flex-wrap gap-2">
-            <Link
-              to="/activate-tag"
-              className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#0B1D33] hover:bg-[#F5F7FA]"
-            >
-              Activate Physical PIN
-            </Link>
-            <button
-              type="button"
-              disabled={generatingDigital || Boolean(blockingUnpaidTag)}
-              title={
-                blockingUnpaidTag
-                  ? `Complete ₹149 payment for ${blockingUnpaidTag.tagId} before generating a new Digital QR.`
-                  : 'Generate a new Digital QR tag'
-              }
-              onClick={() => void handleGenerateStandaloneDigitalQr()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFC900] px-4 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <QrCode className="h-3.5 w-3.5" />
-              {generatingDigital ? 'Generating...' : 'Generate Digital QR'}
-            </button>
+            {physicalActivationEnabled && (
+              <Link
+                to="/activate-tag"
+                className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-2 text-xs font-semibold text-[#0B1D33] hover:bg-[#F5F7FA]"
+              >
+                Activate Physical PIN
+              </Link>
+            )}
+            {digitalQrEnabled && (
+              <button
+                type="button"
+                disabled={generatingDigital || Boolean(blockingUnpaidTag)}
+                title={
+                  blockingUnpaidTag
+                    ? `Complete ₹149 payment for ${blockingUnpaidTag.tagId} before generating a new Digital QR.`
+                    : 'Generate a new Digital QR tag'
+                }
+                onClick={() => void handleGenerateStandaloneDigitalQr()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFC900] px-4 py-2 text-xs font-bold text-[#0B1D33] hover:bg-[#eab800] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                {generatingDigital ? 'Generating...' : 'Generate Digital QR'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1530,6 +1518,42 @@ export function TagsPage() {
           </div>
         );
       })()}
+      {payModalTag && (
+        <DigitalQrPayModal
+          tagId={payModalTag.tagId}
+          userEmail={firebaseUser?.email}
+          userName={profile?.fullName || firebaseUser?.displayName}
+          getIdToken={getIdToken}
+          onPaid={(res) => {
+            const paidTag = payModalTag;
+            setPayModalTag(null);
+            setPayingTagId('');
+            const hasValidVehicle = Boolean(
+              paidTag.vehicleId &&
+                (!vehiclesLoaded || vehiclesById.has(paidTag.vehicleId))
+            );
+            if (hasValidVehicle) {
+              setNotice(
+                `Payment confirmed (Invoice ${res.invoiceNumber})! Digital QR ${paidTag.tagId} is now Active and scannable.`
+              );
+            } else {
+              setNotice(
+                `Payment confirmed (Invoice ${res.invoiceNumber})! Attach a vehicle to Digital QR ${paidTag.tagId} to start receiving scans.`
+              );
+              openAttachModal({
+                ...paidTag,
+                vehicleId: undefined,
+                paymentStatus: 'paid',
+                status: 'pending_activation',
+              });
+            }
+          }}
+          onClose={() => {
+            setPayModalTag(null);
+            setPayingTagId('');
+          }}
+        />
+      )}
     </DashboardLayout>
   );
 }
