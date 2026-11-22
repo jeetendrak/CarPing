@@ -132,6 +132,20 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
               <p className="mt-3 text-xs text-slate-400">
                 Privacy-first vehicle communication platform for Indian car owners, housing societies, and commercial fleets.
               </p>
+              <div className="mt-4 space-y-1 text-xs text-slate-300">
+                <p>
+                  Mobile:{' '}
+                  <a href="tel:+918485088836" className="font-mono-tabular font-semibold text-white hover:text-[#FFC900]">
+                    +91 8485088836
+                  </a>
+                </p>
+                <p>
+                  Email:{' '}
+                  <a href="mailto:support@carping.learncraft.in" className="font-semibold text-white hover:text-[#FFC900]">
+                    support@carping.learncraft.in
+                  </a>
+                </p>
+              </div>
             </div>
 
             <div>
@@ -154,17 +168,19 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                   <li><Link to="/activate-tag" className="hover:text-white">{t.nav.activate}</Link></li>
                 )}
                 <li><Link to="/faq" className="hover:text-white">{t.nav.faq}</Link></li>
-                <li><Link to="/contact" className="hover:text-white">{t.nav.contact}</Link></li>
+                <li><Link to={firebaseUser ? '/dashboard' : '/login'} className="hover:text-white">{firebaseUser ? t.nav.dashboard : t.nav.login}</Link></li>
               </ul>
             </div>
 
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                {isEnabled('multiLanguageSwitcher') ? 'Legal & Language' : 'Legal'}
+                Policies &amp; Support
               </p>
               <ul className="mt-3 space-y-2 text-sm text-slate-300">
+                <li><Link to="/contact" className="hover:text-white">Contact Us</Link></li>
+                <li><Link to="/terms" className="hover:text-white">Terms &amp; Conditions</Link></li>
+                <li><Link to="/refunds" className="hover:text-white">Refunds &amp; Cancellations</Link></li>
                 <li><Link to="/privacy-policy" className="hover:text-white">Privacy Policy</Link></li>
-                <li><Link to="/terms" className="hover:text-white">Terms & Conditions</Link></li>
               </ul>
               {isEnabled('multiLanguageSwitcher') && (
                 <div className="mt-4 flex items-center gap-2">
@@ -185,7 +201,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="mt-10 flex flex-col items-center justify-between gap-4 border-t border-slate-800 pt-6 text-xs text-slate-400 sm:flex-row">
-            <p>© {new Date().getFullYear()} CarPing India. All rights reserved.</p>
+            <p>© {new Date().getFullYear()} CarPing. All rights reserved.</p>
             <p>Your vehicle · Your privacy · Your control</p>
           </div>
         </div>

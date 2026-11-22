@@ -67,8 +67,13 @@ export default function App() {
               <Route path="/order" element={<OrderPage />} />
               <Route path="/faq" element={<FaqPage />} />
               <Route path="/contact" element={<ContactPage />} />
+              <Route path="/contact-us" element={<ContactPage />} />
               <Route path="/privacy-policy" element={<LegalPage type="privacy" />} />
               <Route path="/terms" element={<LegalPage type="terms" />} />
+              <Route path="/terms-and-conditions" element={<LegalPage type="terms" />} />
+              <Route path="/refunds" element={<LegalPage type="refunds" />} />
+              <Route path="/refund-policy" element={<LegalPage type="refunds" />} />
+              <Route path="/refunds-and-cancellations" element={<LegalPage type="refunds" />} />
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
               <Route path="/payment/success" element={<PaymentStatusPage status="success" />} />

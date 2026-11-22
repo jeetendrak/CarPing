@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { Check, ChevronDown, Send } from 'lucide-react';
+import { Check, ChevronDown, Send, Phone, Mail, Building2, Clock } from 'lucide-react';
 import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import type { CatalogProduct } from '../../types/index.ts';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
@@ -374,21 +374,88 @@ export function ContactPage() {
 
   return (
     <PublicLayout>
-      <div className="mx-auto max-w-3xl px-4 py-16 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-5xl px-4 py-16 sm:px-6 lg:px-8">
         <p className="text-xs font-semibold uppercase tracking-wider text-[#168B8B]">
-          Contact & Society Onboarding
+          Contact Us · Customer Support & Society Onboarding
         </p>
         <h1 className="mt-2 font-display text-3xl font-extrabold text-[#0B1D33]">
-          Get in Touch with CarPing
+          Contact CarPing
         </h1>
-        <p className="mt-2 text-sm text-[#64748B]">
-          Questions about bulk society stickers, fleet onboarding, or lost activation cards? Send us a message.
+        <p className="mt-2 max-w-2xl text-sm text-[#64748B]">
+          Reach out to CarPing for QR sticker orders, payment or refund inquiries, housing society onboarding, fleet setups, or lost activation PIN assistance.
         </p>
+
+        <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5">
+            <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#0B1D33] text-[#FFC900]">
+              <Building2 className="h-4 w-4" />
+            </div>
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+              Business Name
+            </p>
+            <p className="mt-1 font-display text-base font-bold text-[#0B1D33]">
+              CarPing
+            </p>
+            <p className="mt-0.5 text-xs text-[#64748B]">Vehicle QR Alert Platform (India)</p>
+          </div>
+
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5">
+            <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#168B8B]/10 text-[#168B8B]">
+              <Phone className="h-4 w-4" />
+            </div>
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+              Mobile / Support Phone
+            </p>
+            <a
+              href="tel:+918485088836"
+              className="mt-1 block font-mono-tabular text-base font-bold text-[#0B1D33] hover:text-[#168B8B]"
+            >
+              +91 8485088836
+            </a>
+            <p className="mt-0.5 text-xs text-[#64748B]">Call or WhatsApp support</p>
+          </div>
+
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5">
+            <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[#FFC900]/20 text-[#0B1D33]">
+              <Mail className="h-4 w-4" />
+            </div>
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+              Official Email
+            </p>
+            <a
+              href="mailto:support@carping.learncraft.in"
+              className="mt-1 block break-all text-sm font-bold text-[#0B1D33] hover:text-[#168B8B]"
+            >
+              support@carping.learncraft.in
+            </a>
+            <p className="mt-0.5 text-xs text-[#64748B]">Orders, billing &amp; grievance desk</p>
+          </div>
+
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5">
+            <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 text-[#0B1D33]">
+              <Clock className="h-4 w-4" />
+            </div>
+            <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+              Support Hours
+            </p>
+            <p className="mt-1 text-sm font-bold text-[#0B1D33]">Mon – Sat</p>
+            <p className="mt-0.5 text-xs text-[#64748B]">10:00 AM – 7:00 PM IST</p>
+          </div>
+        </div>
 
         <form
           onSubmit={handleSubmit}
           className="mt-8 space-y-5 rounded-2xl border border-[#E2E8F0] bg-white p-6 sm:p-8"
         >
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#0B1D33]">
+              Send a Support Message
+            </h2>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Submit a ticket directly and our support desk will reply to your email within 24 business hours.
+            </p>
+          </div>
+
           {status.msg && (
             <div
               className={`rounded-xl border p-4 text-sm ${
@@ -429,7 +496,7 @@ export function ContactPage() {
               required
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
-              placeholder="e.g. Society onboarding for 200 flats"
+              placeholder="e.g. Order support, refund request, or society onboarding"
               className="mt-1.5 w-full rounded-xl border border-[#E2E8F0] px-3.5 py-2.5 text-sm focus:border-[#0B1D33] focus:outline-none"
             />
           </div>
@@ -457,39 +524,157 @@ export function ContactPage() {
   );
 }
 
-export function LegalPage({ type }: { type: 'privacy' | 'terms' }) {
+export function LegalPage({ type }: { type: 'privacy' | 'terms' | 'refunds' }) {
+  const title =
+    type === 'privacy'
+      ? 'CarPing Privacy Policy'
+      : type === 'refunds'
+        ? 'Refunds & Cancellations Policy'
+        : 'Terms & Conditions';
+
   return (
     <PublicLayout>
       <div className="mx-auto max-w-4xl px-4 py-16 sm:px-6 lg:px-8">
         <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 sm:p-10">
-          <h1 className="font-display text-3xl font-extrabold text-[#0B1D33]">
-            {type === 'privacy' ? 'CarPing Privacy Policy' : 'CarPing Terms & Conditions'}
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#168B8B]">
+            CarPing Legal &amp; Compliance
+          </p>
+          <h1 className="mt-2 font-display text-3xl font-extrabold text-[#0B1D33]">
+            {title}
           </h1>
           <p className="mt-2 text-xs text-[#64748B]">
-            Effective Date: November 2026 · Jurisdiction: India
+            Business Name: <strong className="text-[#0B1D33]">CarPing</strong> · Last Updated: November 2026 · Jurisdiction: India
           </p>
-          {type === 'privacy' ? (
-            <div className="mt-6 space-y-4 text-sm leading-relaxed text-[#0B1D33]">
-              <p>
-                CarPing is engineered on strict data minimization. Public QR scan pages never expose owner phone numbers, email addresses, registration plates, or residential flat numbers.
-              </p>
-              <p>
-                Anonymous visitors can submit parking alerts and exchange messages without registering an account. For abuse prevention, rate limiting, and legal compliance, limited technical request metadata (such as hashed session identifiers and rate-limit IP counters) may be temporarily processed.
-              </p>
-              <p>
-                Physical sticker activation PINs are stored exclusively as salted, server-peppered cryptographic hashes and are permanently invalidated immediately after single-use activation.
-              </p>
-            </div>
-          ) : (
-            <div className="mt-6 space-y-4 text-sm leading-relaxed text-[#0B1D33]">
-              <p>
-                CarPing provides privacy-protected vehicle alerting and anonymous messaging. For life-threatening emergencies, fire, accidents, or trapped persons, users must contact official emergency services (112) or local security first.
-              </p>
-              <p>
-                Vehicle owners are responsible for keeping tag statuses current and revoking tags when a sticker is lost or a vehicle is sold. Misuse, harassment, or automated spam on public scan endpoints results in immediate rate-limiting and conversation suspension.
-              </p>
+
+          {type === 'privacy' && (
+            <div className="mt-8 space-y-6 text-sm leading-relaxed text-[#0B1D33]">
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">1. Data Minimization &amp; Zero Public PII</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  CarPing is engineered on strict data minimization. Public QR scan pages never expose vehicle owner phone numbers, email addresses, license plates (unless explicitly allowed), or residential apartment details.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">2. Anonymous Visitor Scanning &amp; Security Logs</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  Visitors can submit parking alerts and exchange messages without creating an account. For abuse prevention, rate limiting, and legal compliance, limited technical request metadata (such as hashed conversation tokens and rate-limit counters) is processed securely.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">3. Activation PIN Protection</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  Physical sticker activation PINs are stored exclusively as salted, server-peppered cryptographic hashes and are permanently invalidated immediately upon single-use activation.
+                </p>
+              </section>
             </div>
           )}
+
+          {type === 'terms' && (
+            <div className="mt-8 space-y-6 text-sm leading-relaxed text-[#0B1D33]">
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">1. Acceptance of Terms</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  By accessing or using <strong className="text-[#0B1D33]">CarPing</strong> (https://carping.learncraft.in), purchasing Digital QR Tags or Physical QR Stickers, or scanning a CarPing QR tag, you agree to be bound by these Terms &amp; Conditions and applicable Indian laws.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">2. Services Provided</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  CarPing provides privacy-first QR vehicle alerting, anonymous two-way visitor-owner chat, housing society/fleet parking coordination, and physical PIN-sealed windshield stickers. CarPing acts solely as a communication bridge and does not guarantee physical vehicle safety or towing/parking enforcement.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">3. User Responsibilities &amp; Tag Management</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  Vehicle owners must provide accurate account information and are solely responsible for updating tag statuses (pausing, transferring, or revoking tags) if a sticker is lost, damaged, or when a vehicle is sold. Physical stickers must be activated only by their rightful holder using the sealed activation PIN.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">4. Pricing, Payments &amp; Taxes</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  All prices are listed in Indian Rupees (INR). Payments are processed securely through authorized third-party payment gateways (Razorpay, Cashfree, Easebuzz, or Google Pay / Direct UPI). Orders are provisioned only after server-side payment verification.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">5. Prohibited Conduct &amp; Emergency Disclaimer</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  Abusive messages, harassment, impersonation, automated scraping, or spamming on QR scan endpoints is strictly prohibited and will lead to immediate conversation suspension or account termination. For life-threatening emergencies, accidents, fire, or trapped persons/pets, always contact official emergency services (<strong>112</strong>) or local security immediately.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">6. Limitation of Liability &amp; Governing Law</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  To the maximum extent permitted by law, CarPing shall not be liable for indirect, incidental, or consequential damages arising from parking disputes, delayed network notifications, or third-party carrier outages. These Terms are governed by the laws of India.
+                </p>
+              </section>
+            </div>
+          )}
+
+          {type === 'refunds' && (
+            <div className="mt-8 space-y-6 text-sm leading-relaxed text-[#0B1D33]">
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">1. Order Cancellation Policy</h2>
+                <ul className="mt-2 list-disc space-y-2 pl-5 text-[#475569]">
+                  <li>
+                    <strong className="text-[#0B1D33]">Physical QR Stickers &amp; Society/Fleet Kits:</strong> Orders may be cancelled for a full refund prior to printing or dispatch (while order status is <em>Pending</em> or <em>Processing</em>). Once dispatched, orders cannot be cancelled.
+                  </li>
+                  <li>
+                    <strong className="text-[#0B1D33]">Digital QR Tags (₹149):</strong> Digital QR tags are generated and made ready for download/activation immediately upon payment verification. Therefore, activated or downloaded Digital QR orders cannot be cancelled once provisioned.
+                  </li>
+                </ul>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">2. Eligibility for Refunds &amp; Replacements</h2>
+                <ul className="mt-2 list-disc space-y-2 pl-5 text-[#475569]">
+                  <li>
+                    <strong className="text-[#0B1D33]">Damaged, Defective, or Wrong Item Delivered:</strong> If your physical sticker or sealed PIN card arrives damaged, misprinted, or unreadable, report it within <strong>7 days of delivery</strong> with clear photographs and your Order ID/Invoice Number to receive a free replacement or full refund.
+                  </li>
+                  <li>
+                    <strong className="text-[#0B1D33]">Duplicate Charges / Failed Payment Deductions:</strong> If an amount was debited from your bank/UPI/card for a failed or duplicate order without tag provisioning, please share the transaction/UTR reference and Invoice ID. Verified excess deductions are refunded in full.
+                  </li>
+                  <li>
+                    <strong className="text-[#0B1D33]">Non-Refundable Cases:</strong> Used/activated physical PIN cards, customized bulk society prints after print approval, or shipping charges on orders already dispatched (unless the wrong/defective item was shipped by CarPing).
+                  </li>
+                </ul>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">3. Refund Processing Timeline</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  Once a cancellation or refund request is verified and approved by CarPing Support, the refund is initiated within <strong>2–3 business days</strong> and credited back to your original payment method (UPI, Debit/Credit Card, NetBanking, or Wallet) within <strong>5–7 working days</strong>, depending on your bank or payment gateway settlement cycle.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-base font-bold text-[#0B1D33]">4. How to Request a Cancellation or Refund</h2>
+                <p className="mt-1.5 text-[#475569]">
+                  Please email <a href="mailto:support@carping.learncraft.in" className="font-semibold text-[#168B8B] underline">support@carping.learncraft.in</a> or call <a href="tel:+918485088836" className="font-semibold text-[#168B8B] underline">+91 8485088836</a> with your registered email, Invoice/Order ID, and reason for cancellation/refund.
+                </p>
+              </section>
+            </div>
+          )}
+
+          {/* Official Business Grievance & Support Box on All Legal Pages */}
+          <div className="mt-10 rounded-xl border border-[#E2E8F0] bg-[#F5F7FA] p-5 text-xs text-[#475569]">
+            <p className="font-display text-sm font-bold text-[#0B1D33]">
+              Official Support &amp; Grievance Contact
+            </p>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <p>
+                Business Name: <strong className="text-[#0B1D33]">CarPing</strong>
+              </p>
+              <p>
+                Mobile:{' '}
+                <a href="tel:+918485088836" className="font-mono-tabular font-bold text-[#0B1D33] hover:text-[#168B8B]">
+                  +91 8485088836
+                </a>
+              </p>
+              <p>
+                Email:{' '}
+                <a href="mailto:support@carping.learncraft.in" className="font-bold text-[#0B1D33] hover:text-[#168B8B]">
+                  support@carping.learncraft.in
+                </a>
+              </p>
+            </div>
+          </div>
         </div>
       </div>
     </PublicLayout>
