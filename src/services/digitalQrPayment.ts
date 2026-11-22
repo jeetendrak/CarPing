@@ -385,6 +385,12 @@ export async function payForDigitalQrTag(params: {
     getIdToken: params.getIdToken,
   });
 
+  if (order.gateway === 'easebuzz' || order.gateway === 'google_upi') {
+    throw new Error(
+      `${order.gateway === 'google_upi' ? 'Google Pay / Direct UPI' : 'Easebuzz'} requires the interactive checkout modal (DigitalQrPayModal).`
+    );
+  }
+
   if (order.gateway === 'cashfree') {
     const verified = await runCashfreeSdkModal({
       order,

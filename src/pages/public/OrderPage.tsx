@@ -72,7 +72,9 @@ export function OrderPage() {
         }
         if (Array.isArray(d.paymentGateways) && d.paymentGateways.length > 0) {
           setGateways(d.paymentGateways);
-          const first = d.paymentGateways.find((g) => g.enabled);
+          const first =
+            d.paymentGateways.find((g) => g.enabled && (g.configured || g.mode === 'sandbox')) ||
+            d.paymentGateways.find((g) => g.enabled);
           if (first) setSelectedGateway(first.gatewayId);
           setLoadingGateways(false);
           return;
@@ -83,7 +85,9 @@ export function OrderPage() {
     fetchAvailablePaymentGateways()
       .then((res) => {
         setGateways(res.gateways);
-        const first = res.gateways.find((g) => g.enabled);
+        const first =
+          res.gateways.find((g) => g.enabled && (g.configured || g.mode === 'sandbox')) ||
+          res.gateways.find((g) => g.enabled);
         if (first) setSelectedGateway((prev) => prev || first.gatewayId);
       })
       .catch(() => {})

@@ -17,14 +17,28 @@ export interface FirebaseAppletConfig {
   oAuthClientId?: string;
 }
 
+export const SINGLE_FIRESTORE_DATABASE_ID = 'ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b';
+
 const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-export const firebaseConfig: FirebaseAppletConfig = JSON.parse(
+const parsedConfig: FirebaseAppletConfig = JSON.parse(
   fs.readFileSync(configPath, 'utf-8')
 );
+
+if (parsedConfig.firestoreDatabaseId !== SINGLE_FIRESTORE_DATABASE_ID) {
+  console.warn(
+    `[CarPing] Enforcing single Firestore database ${SINGLE_FIRESTORE_DATABASE_ID} (config had "${parsedConfig.firestoreDatabaseId || ''}").`
+  );
+  parsedConfig.firestoreDatabaseId = SINGLE_FIRESTORE_DATABASE_ID;
+}
+
+export const firebaseConfig: FirebaseAppletConfig = parsedConfig;
 
 let adminApp: App | null = null;
 let adminDb: Firestore | null = null;
 let adminAuth: Auth | null = null;
+let adminProjectMatch = true;
+let serviceAccountProjectId: string | null = null;
+let adminInitError: string | null = null;
 
 if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
   try {
@@ -32,13 +46,23 @@ if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
     if (typeof serviceAccount.private_key === 'string') {
       serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
     }
-    adminApp = getApps()[0] ?? initializeApp({
-      credential: cert(serviceAccount),
-      projectId: firebaseConfig.projectId,
-    });
-    adminDb = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
-    adminAuth = getAuth(adminApp);
+    serviceAccountProjectId =
+      typeof serviceAccount.project_id === 'string' ? serviceAccount.project_id : null;
+
+    if (serviceAccountProjectId && serviceAccountProjectId !== firebaseConfig.projectId) {
+      adminProjectMatch = false;
+      adminInitError = `Service account project_id (${serviceAccountProjectId}) does not match Firebase projectId (${firebaseConfig.projectId}).`;
+      console.error(`[CarPing] ${adminInitError} Falling back to token-scoped REST against ${SINGLE_FIRESTORE_DATABASE_ID}.`);
+    } else {
+      adminApp = getApps()[0] ?? initializeApp({
+        credential: cert(serviceAccount),
+        projectId: firebaseConfig.projectId,
+      });
+      adminDb = getAdminFirestore(adminApp, SINGLE_FIRESTORE_DATABASE_ID);
+      adminAuth = getAuth(adminApp);
+    }
   } catch (err) {
+    adminInitError = err instanceof Error ? err.message : 'Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY';
     console.error('[CarPing] Failed to initialize firebase-admin with service account:', err);
   }
 }
@@ -49,6 +73,69 @@ export function getAdminDb(): Firestore | null {
 
 export function getAdminAuth(): Auth | null {
   return adminAuth;
+}
+
+export function getAdminSdkStatus() {
+  return {
+    configured: Boolean(adminDb),
+    authConfigured: Boolean(adminAuth),
+    projectMatch: adminProjectMatch,
+    serviceAccountProjectId,
+    initError: adminInitError,
+  };
+}
+
+let cachedDbHealth: {
+  checkedAt: number;
+  connected: boolean;
+  error?: string;
+} | null = null;
+
+export async function checkSingleDatabaseHealth(): Promise<{
+  projectId: string;
+  databaseId: string;
+  singleDatabaseEnforced: boolean;
+  region: string;
+  adminSdkConfigured: boolean;
+  adminAuthConfigured: boolean;
+  projectMatch: boolean;
+  firestoreConnected: boolean;
+  firestoreError?: string;
+}> {
+  const now = Date.now();
+  if (!cachedDbHealth || now - cachedDbHealth.checkedAt > 10_000) {
+    try {
+      if (adminDb) {
+        await adminDb.doc('applicationSettings/public_catalog').get();
+      } else {
+        const res = await fetch(
+          `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents/applicationSettings/public_catalog?key=${encodeURIComponent(firebaseConfig.apiKey)}`
+        );
+        if (!res.ok && res.status !== 404) {
+          throw new Error(`Firestore REST check returned HTTP ${res.status}`);
+        }
+      }
+      cachedDbHealth = { checkedAt: now, connected: true };
+    } catch (err) {
+      cachedDbHealth = {
+        checkedAt: now,
+        connected: false,
+        error: err instanceof Error ? err.message : 'Firestore connectivity check failed',
+      };
+    }
+  }
+
+  return {
+    projectId: firebaseConfig.projectId,
+    databaseId: SINGLE_FIRESTORE_DATABASE_ID,
+    singleDatabaseEnforced: true,
+    region: 'asia-south1',
+    adminSdkConfigured: Boolean(adminDb),
+    adminAuthConfigured: Boolean(adminAuth),
+    projectMatch: adminProjectMatch,
+    firestoreConnected: cachedDbHealth.connected,
+    ...(cachedDbHealth.connected ? {} : { firestoreError: cachedDbHealth.error || adminInitError || undefined }),
+  };
 }
 
 export interface VerifiedUser {

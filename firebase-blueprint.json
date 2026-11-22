@@ -295,6 +295,7 @@
         "organizationId": { "type": "string", "maxLength": 128 },
         "totalAmount": { "type": "number" },
         "currency": { "type": "string", "enum": ["INR"] },
+        "selectedGateway": { "type": "string", "enum": ["razorpay", "cashfree", "easebuzz", "google_upi", "dev_test"] },
         "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed", "refunded"] },
         "fulfilmentStatus": { "type": "string", "enum": ["pending", "processing", "ready", "shipped", "delivered", "cancelled"] },
         "createdAt": { "type": "string", "format": "date-time" },

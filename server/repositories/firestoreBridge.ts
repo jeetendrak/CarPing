@@ -1,7 +1,12 @@
 import { FieldValue } from 'firebase-admin/firestore';
-import { firebaseConfig, getAdminDb } from '../configuration/firebaseConfig.ts';
+import {
+  SINGLE_FIRESTORE_DATABASE_ID,
+  firebaseConfig,
+  getAdminDb,
+} from '../configuration/firebaseConfig.ts';
 
 export const SERVER_TIMESTAMP_SENTINEL = '__CARPING_SERVER_TIMESTAMP__';
+export const DELETE_FIELD_SENTINEL = '__CARPING_DELETE_FIELD__';
 
 interface FirestoreRestValue {
   stringValue?: string;
@@ -22,7 +27,7 @@ interface FirestoreRestDocument {
 }
 
 function getBaseUrl(): string {
-  return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+  return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents`;
 }
 
 function toRestValue(val: unknown): FirestoreRestValue {
@@ -76,7 +81,7 @@ function encodeDocFieldsAndTransforms(data: Record<string, unknown>) {
   const fieldTransforms: Array<{ fieldPath: string; setToServerValue: 'REQUEST_TIME' }> = [];
 
   for (const [k, v] of Object.entries(data)) {
-    if (v === undefined) continue;
+    if (v === undefined || v === DELETE_FIELD_SENTINEL) continue;
     if (v === SERVER_TIMESTAMP_SENTINEL) {
       fieldTransforms.push({ fieldPath: k, setToServerValue: 'REQUEST_TIME' });
     } else {
@@ -100,7 +105,13 @@ function toAdminPayload(data: Record<string, unknown>): Record<string, unknown> 
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
     if (v === undefined) continue;
-    out[k] = v === SERVER_TIMESTAMP_SENTINEL ? FieldValue.serverTimestamp() : v;
+    if (v === DELETE_FIELD_SENTINEL) {
+      out[k] = FieldValue.delete();
+    } else if (v === SERVER_TIMESTAMP_SENTINEL) {
+      out[k] = FieldValue.serverTimestamp();
+    } else {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -183,7 +194,7 @@ export async function queryCollectionEqual(
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
   const res = await fetch(url, {
     method: 'POST',
     headers,
@@ -255,7 +266,7 @@ export async function commitWrites(
       continue;
     }
 
-    const docRoot = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+    const docRoot = `projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents`;
     const restWrites = chunk.map((w) => {
       const { fields, fieldTransforms } = encodeDocFieldsAndTransforms(w.data);
       const writeObj: Record<string, unknown> = {
@@ -275,7 +286,7 @@ export async function commitWrites(
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (idToken) headers.Authorization = `Bearer ${idToken}`;
-    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents:commit?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents:commit?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
     const res = await fetch(url, {
       method: 'POST',
       headers,

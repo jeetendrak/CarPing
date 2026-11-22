@@ -74,13 +74,18 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
       <div className="grid gap-2.5 sm:grid-cols-2">
         {enabledGateways.map((gw) => {
           const isSelected = selectedGateway === gw.gatewayId;
+          const isReady = gw.configured || gw.mode === 'sandbox';
           return (
             <label
               key={gw.gatewayId}
               className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition ${
                 isSelected
-                  ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
+                  ? isReady
+                    ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900'
+                    : 'border-red-300 bg-red-50/40 ring-1 ring-red-300'
+                  : isReady
+                    ? 'border-slate-200 bg-white hover:border-slate-300'
+                    : 'border-amber-200 bg-amber-50/40 opacity-85 hover:border-amber-300'
               }`}
             >
               <input
@@ -91,9 +96,19 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
                 className="mt-1 accent-slate-900"
               />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {GATEWAY_ICON_MAP[gw.gatewayId]}
                   <span className="text-sm font-bold text-slate-900">{gw.name}</span>
+                  {gw.mode === 'live' && gw.configured && (
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-800">
+                      Live
+                    </span>
+                  )}
+                  {gw.mode === 'live' && !gw.configured && (
+                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-700">
+                      Live · Keys Missing
+                    </span>
+                  )}
                   {gw.mode === 'sandbox' && (
                     <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800">
                       Test
@@ -103,6 +118,11 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
                 <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
                   {gw.tagline}
                 </p>
+                {!isReady && (
+                  <p className="mt-1 text-[10px] font-semibold text-red-700">
+                    Add merchant keys or switch to Sandbox in Admin → Payment Gateways
+                  </p>
+                )}
               </div>
             </label>
           );
@@ -399,8 +419,10 @@ export const DigitalQrPayModal: React.FC<DigitalQrPayModalProps> = ({
     fetchAvailablePaymentGateways()
       .then((res) => {
         setGateways(res.gateways);
-        const firstEnabled = res.gateways.find((g) => g.enabled);
-        if (firstEnabled) setSelectedGateway(firstEnabled.gatewayId);
+        const firstReady =
+          res.gateways.find((g) => g.enabled && (g.configured || g.mode === 'sandbox')) ||
+          res.gateways.find((g) => g.enabled);
+        if (firstReady) setSelectedGateway(firstReady.gatewayId);
       })
       .catch(() => {})
       .finally(() => setLoadingGateways(false));

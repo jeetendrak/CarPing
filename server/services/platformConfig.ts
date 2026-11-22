@@ -255,7 +255,11 @@ export async function getFeatureFlags(idToken?: string): Promise<FeatureFlagsCon
     cachedFlags = merged;
     cachedFlagsAt = now;
     return merged;
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[CarPing] Failed to load feature_flags from Firestore; using defaults:',
+      err instanceof Error ? err.message : String(err)
+    );
     return { ...DEFAULT_FEATURE_FLAGS };
   }
 }
@@ -357,8 +361,11 @@ export async function getRuntimePaymentGateways(
     } else {
       publicDoc = await getDocByPath('applicationSettings/payment_gateways', idToken);
     }
-  } catch {
-    // Fallback gracefully to env & memory
+  } catch (err) {
+    console.warn(
+      '[CarPing] Failed to load payment_gateways from Firestore; using env/memory fallback:',
+      err instanceof Error ? err.message : String(err)
+    );
   }
 
   const secretMap =

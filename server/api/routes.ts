@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  checkSingleDatabaseHealth,
   firebaseConfig,
   getAdminAuth,
   getAdminDb,
@@ -13,6 +14,7 @@ import {
   DEFAULT_PRODUCTS,
 } from '../configuration/catalogDefaults.ts';
 import {
+  DELETE_FIELD_SENTINEL,
   SERVER_TIMESTAMP_SENTINEL,
   commitWrites,
   deleteDocByPath,
@@ -76,6 +78,29 @@ function timingSafeEqualHex(expectedHex: string, actualHex: string): boolean {
     return false;
   }
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+async function safeReadExternalJson<T>(
+  res: globalThis.Response,
+  gatewayName: string
+): Promise<{ ok: boolean; status: number; data: T | null; parseError?: string }> {
+  const rawText = await res.text();
+  if (!rawText.trim()) {
+    return { ok: res.ok, status: res.status, data: null };
+  }
+  try {
+    return { ok: res.ok, status: res.status, data: JSON.parse(rawText) as T };
+  } catch {
+    console.warn(
+      `[CarPing] ${gatewayName} returned non-JSON response (HTTP ${res.status}).`
+    );
+    return {
+      ok: false,
+      status: res.status,
+      data: null,
+      parseError: `${gatewayName} returned an unexpected non-JSON response (HTTP ${res.status}).`,
+    };
+  }
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -158,20 +183,15 @@ async function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFu
 export function createApiRouter() {
   const router = express.Router();
 
-  // Health & Firebase Status Report
+  // Health & Single-Database Firebase Status Report
   router.get('/health', async (_req: Request, res: Response) => {
     const isProd = process.env.NODE_ENV === 'production';
+    const firebaseHealth = await checkSingleDatabaseHealth();
     res.json({
       status: 'ok',
       service: 'CarPing API',
       mode: isProd ? 'production' : 'development',
-      firebase: {
-        projectId: firebaseConfig.projectId,
-        databaseId: firebaseConfig.firestoreDatabaseId,
-        region: 'asia-south1',
-        adminSdkConfigured: Boolean(getAdminDb()),
-        adminAuthConfigured: Boolean(getAdminAuth()),
-      },
+      firebase: firebaseHealth,
       providers: getProviderStatuses(),
       timestamp: new Date().toISOString(),
     });
@@ -856,7 +876,6 @@ export function createApiRouter() {
         {
           docPath: `publicConversations/${visitorTokenHash}`,
           data: {
-            ...conv,
             status: 'waiting_for_owner',
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
           },
@@ -881,7 +900,6 @@ export function createApiRouter() {
             {
               docPath: `conversations/${convId}`,
               data: {
-                ...ownerConv,
                 status: 'waiting_for_owner',
                 updatedAt: SERVER_TIMESTAMP_SENTINEL,
               },
@@ -1097,7 +1115,6 @@ export function createApiRouter() {
             {
               docPath: `qrTags/${tagId}`,
               data: {
-                ...tag,
                 vehicleId,
                 paymentStatus: 'paid',
                 status: 'active',
@@ -1339,7 +1356,6 @@ export function createApiRouter() {
         {
           docPath: `qrTags/${tagId}`,
           data: {
-            ...tag,
             vehicleId,
             status: nextStatus,
             ...(isPaid ? { paymentStatus: 'paid', activatedAt: SERVER_TIMESTAMP_SENTINEL } : {}),
@@ -1526,7 +1542,6 @@ export function createApiRouter() {
             {
               docPath: `tagActivationCredentials/${tagId}`,
               data: {
-                ...cred,
                 failedAttempts: nextAttempts,
                 updatedAt: SERVER_TIMESTAMP_SENTINEL,
               },
@@ -1549,7 +1564,6 @@ export function createApiRouter() {
           {
             docPath: `tagActivationCredentials/${tagId}`,
             data: {
-              ...cred,
               status: 'used',
               usedBy: user.uid,
               usedAt: new Date().toISOString(),
@@ -1560,7 +1574,6 @@ export function createApiRouter() {
           {
             docPath: `qrTags/${tagId}`,
             data: {
-              ...tag,
               status: 'active',
               ownerId: user.uid,
               vehicleId,
@@ -1703,28 +1716,43 @@ export function createApiRouter() {
           restoredStatus = isPaid && keepVehicleId ? 'active' : 'pending_activation';
         }
 
-        const cleanedTag: Record<string, unknown> = { ...tag };
+        const tagPatch: Record<string, unknown> = {
+          status: restoredStatus,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        };
+        const tagMergeFields = ['status', 'updatedAt'];
+
         if (!keepVehicleId) {
-          delete cleanedTag.vehicleId;
-          delete cleanedTag.organizationId;
+          if ('vehicleId' in tag) {
+            tagPatch.vehicleId = DELETE_FIELD_SENTINEL;
+            tagMergeFields.push('vehicleId');
+          }
+          if ('organizationId' in tag) {
+            tagPatch.organizationId = DELETE_FIELD_SENTINEL;
+            tagMergeFields.push('organizationId');
+          }
         }
         if (tag.tagType === 'digital' && !isPaid) {
-          delete cleanedTag.activatedAt;
-        } else if (restoredStatus === 'active' && !cleanedTag.activatedAt) {
-          cleanedTag.activatedAt = SERVER_TIMESTAMP_SENTINEL;
+          if ('activatedAt' in tag) {
+            tagPatch.activatedAt = DELETE_FIELD_SENTINEL;
+            tagMergeFields.push('activatedAt');
+          }
+        } else if (restoredStatus === 'active' && !tag.activatedAt) {
+          tagPatch.activatedAt = SERVER_TIMESTAMP_SENTINEL;
+          tagMergeFields.push('activatedAt');
         }
-        if (tag.tagType === 'digital' && isPaid && cleanedTag.paymentStatus !== 'paid') {
-          cleanedTag.paymentStatus = 'paid';
+        if (tag.tagType === 'digital' && isPaid && tag.paymentStatus !== 'paid') {
+          tagPatch.paymentStatus = 'paid';
+          tagMergeFields.push('paymentStatus');
         }
-        cleanedTag.status = restoredStatus;
-        cleanedTag.updatedAt = SERVER_TIMESTAMP_SENTINEL;
 
         const publicTokenHash = String(tag.publicTokenHash || '');
         const auditId = generateId('aud');
         const restoreWrites: CommitWrite[] = [
           {
             docPath: `qrTags/${tagId}`,
-            data: cleanedTag,
+            data: tagPatch,
+            mergeFields: tagMergeFields,
           },
           {
             docPath: `tagRouting/${tagId}`,
@@ -1843,7 +1871,6 @@ export function createApiRouter() {
         {
           docPath: `qrTags/${tagId}`,
           data: {
-            ...tag,
             status: nextStatus,
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
           },
@@ -1876,7 +1903,6 @@ export function createApiRouter() {
         writes.push({
           docPath: `publicTagIndex/${publicTokenHash}`,
           data: {
-            ...existingPub,
             status: nextStatus,
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
           },
@@ -2030,7 +2056,6 @@ export function createApiRouter() {
             {
               docPath: `qrTags/${tId}`,
               data: {
-                ...tag,
                 status: 'revoked',
                 updatedAt: SERVER_TIMESTAMP_SENTINEL,
               },
@@ -2053,7 +2078,6 @@ export function createApiRouter() {
               writes.push({
                 docPath: `publicTagIndex/${pHash}`,
                 data: {
-                  ...existingPub,
                   status: 'revoked',
                   updatedAt: SERVER_TIMESTAMP_SENTINEL,
                 },
@@ -2783,7 +2807,6 @@ export function createApiRouter() {
       {
         docPath: `orders/${orderId}`,
         data: {
-          ...order,
           paymentStatus: 'paid',
           fulfilmentStatus: tagType === 'digital' ? 'delivered' : 'processing',
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
@@ -2838,25 +2861,37 @@ export function createApiRouter() {
         const pHash = String(existingTag.publicTokenHash || '');
         const pToken = String(existingTag.publicToken || '');
 
-        const nextTagData: Record<string, unknown> = {
-          ...existingTag,
+        const tagPatch: Record<string, unknown> = {
           orderId,
           paymentStatus: 'paid',
           status: activatedStatus,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
         };
+        const tagMergeFields = ['orderId', 'paymentStatus', 'status', 'updatedAt'];
+
         if (hasValidVehicle) {
-          nextTagData.activatedAt = SERVER_TIMESTAMP_SENTINEL;
+          tagPatch.activatedAt = SERVER_TIMESTAMP_SENTINEL;
+          tagMergeFields.push('activatedAt');
         } else {
-          delete nextTagData.vehicleId;
-          delete nextTagData.organizationId;
-          delete nextTagData.activatedAt;
+          if ('vehicleId' in existingTag) {
+            tagPatch.vehicleId = DELETE_FIELD_SENTINEL;
+            tagMergeFields.push('vehicleId');
+          }
+          if ('organizationId' in existingTag) {
+            tagPatch.organizationId = DELETE_FIELD_SENTINEL;
+            tagMergeFields.push('organizationId');
+          }
+          if ('activatedAt' in existingTag) {
+            tagPatch.activatedAt = DELETE_FIELD_SENTINEL;
+            tagMergeFields.push('activatedAt');
+          }
         }
 
         writes.push(
           {
             docPath: `qrTags/${targetTagId}`,
-            data: nextTagData,
+            data: tagPatch,
+            mergeFields: tagMergeFields,
           },
           {
             docPath: `tagRouting/${targetTagId}`,
@@ -3142,6 +3177,13 @@ export function createApiRouter() {
     const gwConfig = runtimeGateways[selectedGateway];
     const gatewayConfigured = isGatewayConfigured(gwConfig);
 
+    if (gwConfig.mode === 'live' && !gatewayConfigured) {
+      res.status(400).json({
+        error: `${PAYMENT_GATEWAY_META[selectedGateway].name} is in Live mode without merchant credentials configured. Configure credentials or switch to Sandbox mode in Admin → Payment Gateways.`,
+      });
+      return;
+    }
+
     try {
       let razorpayOrderId: string | null = null;
       let cashfreeOrderId: string | null = null;
@@ -3170,14 +3212,16 @@ export function createApiRouter() {
             },
           }),
         });
-        const rpJson = (await rpRes.json()) as {
+        const rpParsed = await safeReadExternalJson<{
           id?: string;
           error?: { description?: string; reason?: string };
-        };
-        if (!rpRes.ok || !rpJson.id) {
+        }>(rpRes, 'Razorpay');
+        const rpJson = rpParsed.data;
+        if (!rpParsed.ok || !rpJson?.id) {
           res.status(502).json({
             error:
-              rpJson.error?.description ||
+              rpJson?.error?.description ||
+              rpParsed.parseError ||
               'Failed to initialize Razorpay payment order. Please check Razorpay credentials.',
           });
           return;
@@ -3212,16 +3256,18 @@ export function createApiRouter() {
             order_note: `CarPing Order ${invoiceNumber}`,
           }),
         });
-        const cfJson = (await cfRes.json()) as {
+        const cfParsed = await safeReadExternalJson<{
           cf_order_id?: string;
           order_id?: string;
           payment_session_id?: string;
           message?: string;
-        };
-        if (!cfRes.ok || !cfJson.payment_session_id) {
+        }>(cfRes, 'Cashfree');
+        const cfJson = cfParsed.data;
+        if (!cfParsed.ok || !cfJson?.payment_session_id) {
           res.status(502).json({
             error:
-              cfJson.message ||
+              cfJson?.message ||
+              cfParsed.parseError ||
               'Failed to initialize Cashfree payment session. Verify Cashfree App ID & Secret Key.',
           });
           return;
@@ -3267,15 +3313,17 @@ export function createApiRouter() {
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: bodyParams.toString(),
         });
-        const ebJson = (await ebRes.json()) as {
+        const ebParsed = await safeReadExternalJson<{
           status?: number;
           data?: string;
           error_desc?: string;
-        };
-        if (!ebRes.ok || ebJson.status !== 1 || !ebJson.data) {
+        }>(ebRes, 'Easebuzz');
+        const ebJson = ebParsed.data;
+        if (!ebParsed.ok || ebJson?.status !== 1 || !ebJson?.data) {
           res.status(502).json({
             error:
-              ebJson.error_desc ||
+              ebJson?.error_desc ||
+              ebParsed.parseError ||
               'Failed to initialize Easebuzz payment link. Verify Merchant Key & Salt.',
           });
           return;
@@ -3463,16 +3511,19 @@ export function createApiRouter() {
           `https://api.razorpay.com/v1/orders/${encodeURIComponent(razorpayOrderId)}`,
           { headers: { Authorization: `Basic ${auth}` } }
         );
-        if (!rpOrderRes.ok) {
-          res.status(502).json({ error: 'Unable to verify Razorpay order record.' });
-          return;
-        }
-        const rpOrder = (await rpOrderRes.json()) as {
+        const rpOrderParsed = await safeReadExternalJson<{
           id?: string;
           receipt?: string;
           amount?: number;
           notes?: { carpingOrderId?: string };
-        };
+        }>(rpOrderRes, 'Razorpay');
+        if (!rpOrderParsed.ok || !rpOrderParsed.data) {
+          res.status(502).json({
+            error: rpOrderParsed.parseError || 'Unable to verify Razorpay order record.',
+          });
+          return;
+        }
+        const rpOrder = rpOrderParsed.data;
         const linkedOrderId = rpOrder.receipt || rpOrder.notes?.carpingOrderId;
         const expectedPaise = Math.round(Number(order.totalAmount || 0) * 100);
         if (linkedOrderId !== orderId || Number(rpOrder.amount || 0) !== expectedPaise) {
@@ -3505,16 +3556,19 @@ export function createApiRouter() {
               },
             }
           );
-          if (!cfRes.ok) {
-            res.status(502).json({ error: 'Unable to verify Cashfree order status.' });
-            return;
-          }
-          const cfData = (await cfRes.json()) as {
+          const cfParsed = await safeReadExternalJson<{
             order_id?: string;
             cf_order_id?: string;
             order_status?: string;
             order_amount?: number;
-          };
+          }>(cfRes, 'Cashfree');
+          if (!cfParsed.ok || !cfParsed.data) {
+            res.status(502).json({
+              error: cfParsed.parseError || 'Unable to verify Cashfree order status.',
+            });
+            return;
+          }
+          const cfData = cfParsed.data;
           if (cfData.order_status !== 'PAID') {
             res.status(400).json({
               error: `Cashfree order is not paid yet (status: ${cfData.order_status || 'PENDING'}).`,
@@ -3531,7 +3585,7 @@ export function createApiRouter() {
             128
           );
           paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
-        } else if (process.env.NODE_ENV === 'production') {
+        } else if (gw.mode === 'live' || process.env.NODE_ENV === 'production') {
           res.status(503).json({ error: 'Cashfree credentials are not configured.' });
           return;
         } else {
@@ -3598,20 +3652,23 @@ export function createApiRouter() {
               hash,
             }).toString(),
           });
-          const ebJson = (await ebRes.json()) as {
+          const ebParsed = await safeReadExternalJson<{
             status?: boolean;
             msg?: { status?: string; easepayid?: string; amount?: string };
-          };
-          if (!ebRes.ok || !ebJson.status || ebJson.msg?.status?.toLowerCase() !== 'success') {
+          }>(ebRes, 'Easebuzz');
+          const ebJson = ebParsed.data;
+          if (!ebParsed.ok || !ebJson?.status || ebJson.msg?.status?.toLowerCase() !== 'success') {
             res.status(400).json({
-              error: 'Easebuzz transaction is not completed yet. Complete payment in Easebuzz first.',
+              error:
+                ebParsed.parseError ||
+                'Easebuzz transaction is not completed yet. Complete payment in Easebuzz first.',
             });
             return;
           }
           providerOrderId = orderId;
           providerPaymentId = ebJson.msg?.easepayid || orderId;
           paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
-        } else if (process.env.NODE_ENV === 'production') {
+        } else if (gw.mode === 'live' || process.env.NODE_ENV === 'production') {
           res.status(503).json({ error: 'Easebuzz credentials are not configured.' });
           return;
         } else {
@@ -3625,8 +3682,15 @@ export function createApiRouter() {
           res.status(403).json({ error: 'Google UPI gateway is currently disabled by admin.' });
           return;
         }
+        if (gw.mode === 'live' && !isGatewayConfigured(gw)) {
+          res.status(503).json({ error: 'Google UPI merchant VPA is not configured.' });
+          return;
+        }
         const utrRaw = sanitizeText(req.body?.utrNumber, 64).replace(/\s+/g, '');
-        const isSandboxTest = Boolean(req.body?.sandboxConfirm) && process.env.NODE_ENV !== 'production';
+        const isSandboxTest =
+          Boolean(req.body?.sandboxConfirm) &&
+          gw.mode !== 'live' &&
+          process.env.NODE_ENV !== 'production';
         if (!isSandboxTest && (!utrRaw || !/^[a-zA-Z0-9]{8,36}$/.test(utrRaw))) {
           res.status(400).json({
             error: 'Enter a valid 8–36 character UPI UTR / Google Pay Transaction Reference ID.',
@@ -4538,9 +4602,7 @@ export function createApiRouter() {
         .replace(/\s+/g, ' ')
         .slice(0, 500);
 
-      const updateFields: Record<string, unknown> = {
-        ...existing,
-        societyId: String(existing.societyId || societyId),
+      const updatePatch: Record<string, unknown> = {
         name,
         area,
         city,
@@ -4555,13 +4617,18 @@ export function createApiRouter() {
         searchText,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       };
+      const societyResponse: Record<string, unknown> = {
+        ...existing,
+        societyId: String(existing.societyId || societyId),
+        ...updatePatch,
+      };
 
       const auditId = generateId('aud');
       await commitWrites(
         [
           {
             docPath: `societies/${societyId}`,
-            data: updateFields,
+            data: updatePatch,
             mergeFields: [
               'name',
               'area',
@@ -4595,7 +4662,7 @@ export function createApiRouter() {
       );
 
       invalidateSocietiesCache();
-      res.json({ success: true, societyId, society: updateFields });
+      res.json({ success: true, societyId, society: societyResponse });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to update society',
@@ -5029,7 +5096,6 @@ export function createApiRouter() {
         writes.push({
           docPath: `societyRequests/${requestId}`,
           data: {
-            ...existingReq,
             status: decision,
             adminNotes,
             reviewedBy: actor.uid,

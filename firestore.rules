@@ -343,7 +343,7 @@ service cloud.firestore {
 
     function isValidOrder(d) {
       return d.keys().hasAll(['orderId', 'userId', 'items', 'totalAmount', 'currency', 'paymentStatus', 'fulfilmentStatus', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['orderId', 'userId', 'organizationId', 'items', 'subtotal', 'shippingFee', 'discountAmount', 'totalAmount', 'currency', 'paymentStatus', 'fulfilmentStatus', 'shippingDetails', 'invoiceNumber', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['orderId', 'userId', 'organizationId', 'items', 'subtotal', 'shippingFee', 'discountAmount', 'totalAmount', 'currency', 'selectedGateway', 'paymentStatus', 'fulfilmentStatus', 'shippingDetails', 'invoiceNumber', 'createdAt', 'updatedAt']) &&
         isValidId(d.orderId) &&
         isValidId(d.userId) &&
         (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
@@ -353,6 +353,7 @@ service cloud.firestore {
         (!('discountAmount' in d) || d.discountAmount is number) &&
         d.totalAmount is number && d.totalAmount >= 0 &&
         d.currency == 'INR' &&
+        (!('selectedGateway' in d) || d.selectedGateway in ['razorpay', 'cashfree', 'easebuzz', 'google_upi', 'dev_test']) &&
         d.paymentStatus in ['pending', 'paid', 'failed', 'refunded'] &&
         d.fulfilmentStatus in ['pending', 'processing', 'ready', 'shipped', 'delivered', 'cancelled'] &&
         (!('shippingDetails' in d) || d.shippingDetails is map) &&

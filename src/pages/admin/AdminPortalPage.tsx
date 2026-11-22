@@ -55,8 +55,12 @@ interface HealthReport {
     projectId: string;
     databaseId: string;
     region: string;
+    singleDatabaseEnforced?: boolean;
+    projectMatch?: boolean;
     adminSdkConfigured: boolean;
     adminAuthConfigured?: boolean;
+    firestoreConnected?: boolean;
+    firestoreError?: string;
   };
   providers: Record<string, unknown>;
 }
@@ -1093,6 +1097,28 @@ export function AdminPortalPage() {
                   </p>
                   <p>
                     Database ID: <strong className="font-mono-tabular">{health.firebase.databaseId}</strong>
+                  </p>
+                  <p>
+                    Single Database Enforced:{' '}
+                    <strong className={health.firebase.singleDatabaseEnforced !== false ? 'text-emerald-700' : 'text-red-700'}>
+                      {health.firebase.singleDatabaseEnforced !== false
+                        ? `Yes (${health.firebase.databaseId})`
+                        : 'Mismatch Detected'}
+                    </strong>
+                  </p>
+                  <p>
+                    Firestore Connection:{' '}
+                    <strong className={health.firebase.firestoreConnected ? 'text-emerald-700' : 'text-red-700'}>
+                      {health.firebase.firestoreConnected
+                        ? 'Connected'
+                        : `Error (${health.firebase.firestoreError || 'Unavailable'})`}
+                    </strong>
+                  </p>
+                  <p>
+                    Service Account Project Match:{' '}
+                    <strong className={health.firebase.projectMatch !== false ? 'text-emerald-700' : 'text-red-700'}>
+                      {health.firebase.projectMatch !== false ? 'Verified' : 'Mismatch'}
+                    </strong>
                   </p>
                   <p>
                     Firestore Region: <strong>{health.firebase.region} (Mumbai)</strong>
