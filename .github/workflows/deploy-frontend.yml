@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload built dist artifact for optional SFTP job
         if: steps.check_sftp.outputs.ready == 'true'
-        uses: uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4
         with:
           name: carping-dist
           path: dist/
