@@ -1,14 +1,41 @@
-# GitHub Actions Automated Deployment Setup
+# Automated Deployment Setup (Hostinger Premium + Render)
 
 CarPing uses two GitHub Actions workflows in `.github/workflows/`:
 1. **`ci.yml`** (`CarPing CI`): Runs TypeScript checking (`npm run lint`) and a production Vite build check (`npm run build`) on pull requests to `main` and pushes to non-`main` branches.
-2. **`deploy-frontend.yml`** (`Deploy CarPing Frontend to Hostinger`): Builds the static React + Vite bundle (`dist/`) with `VITE_API_BASE_URL` and deploys it via strict SFTP to Hostinger (`https://carping.learncraft.in`) on every push to `main` or manual `workflow_dispatch`.
+2. **`deploy-frontend.yml`** (`Deploy CarPing Frontend to Hostinger`): On every push to `main`:
+   - Automatically builds the static production bundle (`dist/`, including `.htaccess` and bundled images).
+   - **Publishes the ready-to-serve static files directly to the `hostinger-deploy` branch** (zero SFTP secrets needed!).
+   - Also pushes via SFTP to `public_html/carping` automatically if SFTP secrets are configured.
 
 > The Render backend (`carping-api` via `render.yaml`) auto-deploys separately directly from pushes to `main` via Render's GitHub integration.
 
 ---
 
-## 1. Hostinger SFTP Preparation (Do This Once)
+## Option A (Simplest — No SSH/SFTP Secrets): Hostinger Git Auto-Deploy
+
+Why did Hostinger show a blank page when connected to `main`? Because **Hostinger Premium** is static Apache hosting (no Node.js build runner), so pulling `main` puts raw `.tsx` source files into `public_html/carping` instead of compiled `dist/` files.
+
+Using the auto-generated **`hostinger-deploy`** branch solves this completely:
+1. Push your code from Google AI Studio to **`main`** on GitHub (just once or anytime you edit).
+2. Wait ~60 seconds for the **Deploy CarPing Frontend to Hostinger** workflow in GitHub **Actions** to finish creating/updating the **`hostinger-deploy`** branch.
+3. In **Hostinger hPanel → Advanced → Git**:
+   - **Repository**: Your GitHub CarPing repo URL
+   - **Branch**: `hostinger-deploy`  *(IMPORTANT: NOT `main`!)*
+   - **Directory / Install Path**: `public_html/carping` (or `carping` if Hostinger scopes relative to `public_html` — check your `carping.learncraft.in` subdomain folder)
+4. Click **Auto Deployment** in Hostinger hPanel, copy the Webhook URL, and paste it in **GitHub Repo → Settings → Webhooks → Add webhook** (`application/json`, Just the `push` event).
+
+From now on, whenever you push from Google AI Studio to GitHub `main`:
+- GitHub Actions runs `npm run build` automatically and updates `hostinger-deploy` with **only** the built static files (`index.html`, `.htaccess`, `assets/*`).
+- Hostinger automatically pulls `hostinger-deploy` straight into `public_html/carping`.
+- **Zero downloads, zero VS Code, zero manual `npm run build`, and zero manual uploads!**
+
+> **Note:** In GitHub → **Settings → Actions → General → Workflow permissions**, ensure **Read and write permissions** is enabled so GitHub Actions can push the `hostinger-deploy` branch.
+
+---
+
+## Option B (Optional Direct SFTP): Hostinger SFTP Preparation
+
+If you prefer GitHub Actions to upload `dist/` directly via SFTP without Hostinger Git:
 
 1. Log in to **Hostinger hPanel** → select hosting for `learncraft.in`.
 2. Ensure your subdomain **`carping.learncraft.in`** is created under **Domains → Subdomains** with its **Custom Folder** set to `public_html/carping` (verify the exact directory path shown by Hostinger; on some plans it is `domains/learncraft.in/public_html/carping`).

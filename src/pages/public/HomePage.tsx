@@ -15,6 +15,9 @@ import {
 import { PublicLayout } from '../../layouts/PublicLayout.tsx';
 import { QrSticker } from '../../components/QrSticker.tsx';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
+import heroCarWindshieldImg from '../../assets/images/hero_car_windshield_1794747803979.jpg';
+import usecaseSocietyParkingImg from '../../assets/images/usecase_society_parking_1794747804621.jpg';
+import usecaseFleetOfficeImg from '../../assets/images/usecase_fleet_office_1794747806355.jpg';
 
 export function HomePage() {
   const { t } = useLanguage();
@@ -70,7 +73,7 @@ export function HomePage() {
           <div className="relative lg:col-span-6">
             <div className="relative h-full min-h-[340px] overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#0B1D33]">
               <img
-                src="/src/assets/images/hero_car_windshield_1794747803979.jpg"
+                src={heroCarWindshieldImg}
                 alt="Parked SUV in Indian residential courtyard with CarPing windshield QR sticker"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"
@@ -283,7 +286,7 @@ export function HomePage() {
           <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-2">
             <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F5F7FA]">
               <img
-                src="/src/assets/images/usecase_society_parking_1794747804621.jpg"
+                src={usecaseSocietyParkingImg}
                 alt="Indian housing society covered parking with marked slots"
                 referrerPolicy="no-referrer"
                 className="h-60 w-full object-cover"
@@ -304,7 +307,7 @@ export function HomePage() {
 
             <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#F5F7FA]">
               <img
-                src="/src/assets/images/usecase_fleet_office_1794747806355.jpg"
+                src={usecaseFleetOfficeImg}
                 alt="Corporate tech park and electric vehicle fleet parking"
                 referrerPolicy="no-referrer"
                 className="h-60 w-full object-cover"

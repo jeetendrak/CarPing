@@ -19,6 +19,27 @@ export function normalizeApiBaseUrl(rawUrl: string): string {
 
 const RESOLVED_API_ORIGIN = normalizeApiBaseUrl(RAW_CONFIGURED_API_BASE);
 
+const DEFAULT_PRODUCTION_API_ORIGIN = 'https://api.carping.learncraft.in';
+
+function inferRuntimeApiOrigin(): string {
+  if (RESOLVED_API_ORIGIN) {
+    return RESOLVED_API_ORIGIN;
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'carping.learncraft.in' || host === 'www.carping.learncraft.in') {
+      return DEFAULT_PRODUCTION_API_ORIGIN;
+    }
+    if (window.location.origin) {
+      return window.location.origin;
+    }
+  }
+  if (IS_PRODUCTION) {
+    return DEFAULT_PRODUCTION_API_ORIGIN;
+  }
+  return '';
+}
+
 export function normalizeApiPath(path: string): string {
   const trimmed = path.trim();
   if (!trimmed) return '/api';
@@ -30,24 +51,20 @@ export function normalizeApiPath(path: string): string {
 }
 
 export function getApiOrigin(): string {
-  if (RESOLVED_API_ORIGIN) {
-    return RESOLVED_API_ORIGIN;
-  }
-  if (IS_PRODUCTION) {
-    throw new Error(
-      'Backend API URL is not configured (VITE_API_BASE_URL is missing in this production build).'
-    );
-  }
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return window.location.origin;
-  }
-  return 'http://localhost:3000';
+  const inferred = inferRuntimeApiOrigin();
+  return inferred || 'http://localhost:3000';
 }
 
 export function getConfiguredApiOriginOrEmpty(): string {
   if (RESOLVED_API_ORIGIN) return RESOLVED_API_ORIGIN;
-  if (!IS_PRODUCTION && typeof window !== 'undefined' && window.location?.origin) {
-    return window.location.origin;
+  if (typeof window !== 'undefined' && window.location) {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'carping.learncraft.in' || host === 'www.carping.learncraft.in') {
+      return DEFAULT_PRODUCTION_API_ORIGIN;
+    }
+    if (window.location.origin) {
+      return window.location.origin;
+    }
   }
   return '';
 }
@@ -57,10 +74,14 @@ export function buildApiUrl(path: string): string {
   if (RESOLVED_API_ORIGIN) {
     return `${RESOLVED_API_ORIGIN}${normalizedPath}`;
   }
-  if (IS_PRODUCTION) {
-    throw new Error(
-      'Backend API URL is not configured. Set VITE_API_BASE_URL (e.g. https://api.carping.learncraft.in) before building for production.'
-    );
+  if (typeof window !== 'undefined' && window.location) {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'carping.learncraft.in' || host === 'www.carping.learncraft.in') {
+      return `${DEFAULT_PRODUCTION_API_ORIGIN}${normalizedPath}`;
+    }
+  }
+  if (IS_PRODUCTION && typeof window === 'undefined') {
+    return `${DEFAULT_PRODUCTION_API_ORIGIN}${normalizedPath}`;
   }
   return normalizedPath;
 }

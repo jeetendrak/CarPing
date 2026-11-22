@@ -7,23 +7,25 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: deploy-frontend-hostinger
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    name: Build & Deploy Static Frontend (carping.learncraft.in)
+  build-frontend:
+    name: Build Static Frontend & Publish hostinger-deploy Branch
     runs-on: ubuntu-latest
+    outputs:
+      sftp_ready: ${{ steps.check_sftp.outputs.ready }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Validate deployment configuration & protect WordPress root
+      - name: Check optional SFTP secrets
+        id: check_sftp
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
           HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
           HOSTINGER_SFTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
           HOSTINGER_DEPLOY_PATH: ${{ secrets.HOSTINGER_DEPLOY_PATH }}
@@ -31,43 +33,24 @@ jobs:
           HAS_PRIVATE_KEY: ${{ secrets.HOSTINGER_SFTP_PRIVATE_KEY != '' }}
           HAS_PASSWORD: ${{ secrets.HOSTINGER_SFTP_PASSWORD != '' }}
         run: |
-          set -euo pipefail
-
-          if [[ -z "${VITE_API_BASE_URL:-}" ]]; then
-            echo "::error::Missing repository variable VITE_API_BASE_URL (expected e.g. https://api.carping.learncraft.in)."
-            exit 1
+          if [[ -n "${HOSTINGER_SFTP_HOST:-}" && -n "${HOSTINGER_SFTP_USER:-}" && -n "${HOSTINGER_DEPLOY_PATH:-}" && -n "${HOSTINGER_SFTP_KNOWN_HOSTS:-}" ]] && [[ "$HAS_PRIVATE_KEY" == "true" || "$HAS_PASSWORD" == "true" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
-          if [[ ! "$VITE_API_BASE_URL" =~ ^https://[^/]+$ ]]; then
+
+      - name: Resolve API Origin
+        id: resolve_api
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          API_URL="${VITE_API_BASE_URL:-https://api.carping.learncraft.in}"
+          API_URL="${API_URL%/}"
+          if [[ ! "$API_URL" =~ ^https://[^/]+$ ]]; then
             echo "::error::VITE_API_BASE_URL must be an HTTPS origin without trailing slash or /api path (e.g. https://api.carping.learncraft.in)."
             exit 1
           fi
-
-          for var_name in HOSTINGER_SFTP_HOST HOSTINGER_SFTP_USER HOSTINGER_DEPLOY_PATH HOSTINGER_SFTP_KNOWN_HOSTS; do
-            if [[ -z "${!var_name:-}" ]]; then
-              echo "::error::Missing required GitHub Secret: $var_name"
-              exit 1
-            fi
-          done
-
-          if [[ "$HAS_PRIVATE_KEY" != "true" && "$HAS_PASSWORD" != "true" ]]; then
-            echo "::error::Provide either HOSTINGER_SFTP_PRIVATE_KEY (recommended) or HOSTINGER_SFTP_PASSWORD in GitHub Secrets."
-            exit 1
-          fi
-
-          # Normalize trailing slashes on deploy path and enforce subdirectory isolation
-          DEPLOY_PATH_CLEAN="${HOSTINGER_DEPLOY_PATH%/}"
-          if [[ -z "$DEPLOY_PATH_CLEAN" || "$DEPLOY_PATH_CLEAN" == "/" || "$DEPLOY_PATH_CLEAN" == "." || "$DEPLOY_PATH_CLEAN" == "~" ]]; then
-            echo "::error::Refusing to deploy to root directory ('$HOSTINGER_DEPLOY_PATH')."
-            exit 1
-          fi
-          if [[ "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html$ ]]; then
-            echo "::error::Refusing to deploy to WordPress root '$HOSTINGER_DEPLOY_PATH'. Set HOSTINGER_DEPLOY_PATH to the CarPing subdomain directory (e.g. public_html/carping)."
-            exit 1
-          fi
-          if [[ ! "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html/.+ ]]; then
-            echo "::error::HOSTINGER_DEPLOY_PATH ('$HOSTINGER_DEPLOY_PATH') must target a dedicated CarPing subdirectory under public_html (e.g. public_html/carping or domains/learncraft.in/public_html/carping)."
-            exit 1
-          fi
+          echo "api_url=$API_URL" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -84,14 +67,16 @@ jobs:
       - name: Build static production bundle
         env:
           NODE_ENV: production
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_API_BASE_URL: ${{ steps.resolve_api.outputs.api_url }}
         run: npm run build
 
-      - name: Verify build output & secret hygiene
+      - name: Clean workspace-only chat attachments & verify build hygiene
         run: |
           set -euo pipefail
+          rm -rf dist/assets/aistudio
           test -f dist/index.html
           test -f dist/.htaccess
+          ls dist/assets/*.jpg >/dev/null 2>&1 || { echo "::error::Bundled HomePage JPEG assets missing from dist/assets!"; exit 1; }
 
           # Ensure zero backend files or secrets exist inside dist/
           if find dist -maxdepth 3 \( -name ".env*" -o -name "*service*account*" -o -name "server.ts" -o -name "*.pem" -o -name "*.key" \) | grep -q .; then
@@ -104,7 +89,47 @@ jobs:
             exit 1
           fi
 
-      - name: Upload dist/ to Hostinger CarPing directory via SFTP
+      - name: Publish built dist/ to hostinger-deploy branch (Zero-Secret Git Auto-Deploy)
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/hostinger_deploy"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+          cp -a dist/. "$STAGE_DIR/"
+          # Prevent Hostinger or Jekyll from hiding dotfiles (.htaccess)
+          touch "$STAGE_DIR/.nojekyll"
+
+          cd "$STAGE_DIR"
+          git init -b hostinger-deploy
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy built CarPing static frontend ($(date -u +'%Y-%m-%d %H:%M:%S UTC'))"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push --force origin hostinger-deploy
+
+      - name: Upload built dist artifact for optional SFTP job
+        if: steps.check_sftp.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e26b546f212e9bf15fd80988078f # v4.6.2
+        with:
+          name: carping-dist
+          path: dist/
+          include-hidden-files: true
+          retention-days: 1
+
+  deploy-sftp:
+    name: Upload dist/ to Hostinger via SFTP (Optional Direct Push)
+    needs: build-frontend
+    if: needs.build-frontend.outputs.sftp_ready == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built dist artifact
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79b96d2f4b2bc234 # v4.2.1
+        with:
+          name: carping-dist
+          path: dist
+
+      - name: Protect WordPress root & upload via strict SFTP
         env:
           HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
           HOSTINGER_SFTP_PORT: ${{ vars.HOSTINGER_SFTP_PORT || '65002' }}
@@ -117,6 +142,19 @@ jobs:
           set -euo pipefail
 
           DEPLOY_PATH_CLEAN="${HOSTINGER_DEPLOY_PATH%/}"
+          if [[ -z "$DEPLOY_PATH_CLEAN" || "$DEPLOY_PATH_CLEAN" == "/" || "$DEPLOY_PATH_CLEAN" == "." || "$DEPLOY_PATH_CLEAN" == "~" ]]; then
+            echo "::error::Refusing to deploy to root directory ('$HOSTINGER_DEPLOY_PATH')."
+            exit 1
+          fi
+          if [[ "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html$ ]]; then
+            echo "::error::Refusing to deploy to WordPress root '$HOSTINGER_DEPLOY_PATH'. Set HOSTINGER_DEPLOY_PATH to public_html/carping."
+            exit 1
+          fi
+          if [[ ! "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html/.+ ]]; then
+            echo "::error::HOSTINGER_DEPLOY_PATH ('$HOSTINGER_DEPLOY_PATH') must target a CarPing subdirectory under public_html."
+            exit 1
+          fi
+
           mkdir -p "$HOME/.ssh"
           chmod 700 "$HOME/.ssh"
           printf '%s\n' "$HOSTINGER_SFTP_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
@@ -129,8 +167,6 @@ jobs:
             -o BatchMode=yes
           )
 
-          # Generate SFTP batch commands that create missing folders and upload all dist files
-          # (including .htaccess) without deleting any unrelated files on Hostinger.
           {
             echo "-mkdir $DEPLOY_PATH_CLEAN"
             echo "cd $DEPLOY_PATH_CLEAN"
