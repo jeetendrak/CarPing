@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { FieldValue, type DocumentSnapshot } from 'firebase-admin/firestore';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   checkSingleDatabaseHealth,
@@ -59,6 +60,10 @@ import {
   getFeatureFlags,
   getRuntimePaymentGateways,
   isGatewayConfigured,
+  resolveRuntimeActiveGateway,
+  getCredentialsForOrder,
+  ensureCredentialVersionPersisted,
+  PendingCredentialDependencyError,
   saveFeatureFlags,
   savePaymentGatewayConfigs,
   type GatewayUpdateInput,
@@ -203,11 +208,14 @@ export function createApiRouter() {
   // Public Catalog & Settings
   router.get('/catalog', async (_req: Request, res: Response) => {
     try {
-      const [settings, featureFlags, runtimeGateways] = await Promise.all([
+      const [settings, featureFlags, runtimeGateways, activeResolution] = await Promise.all([
         getDocByPath('applicationSettings/public_catalog'),
         getFeatureFlags(),
         getRuntimePaymentGateways(),
+        resolveRuntimeActiveGateway(),
       ]);
+      const activeGatewayId =
+        activeResolution.status === 'resolved' ? activeResolution.gatewayId : undefined;
       const storedProducts =
         Array.isArray(settings?.products) && settings.products.length > 0
           ? settings.products
@@ -222,7 +230,7 @@ export function createApiRouter() {
         issueCategories: storedCategories,
         providers: getProviderStatuses(),
         featureFlags,
-        paymentGateways: buildPublicGatewayList(runtimeGateways),
+        paymentGateways: buildPublicGatewayList(runtimeGateways, activeGatewayId),
       });
     } catch {
       res.json({
@@ -322,10 +330,18 @@ export function createApiRouter() {
   // Public Payment Gateways (enabled state + non-secret identifiers)
   router.get('/payments/gateways', async (_req: Request, res: Response) => {
     try {
-      const runtime = await getRuntimePaymentGateways();
+      const [runtime, activeResolution] = await Promise.all([
+        getRuntimePaymentGateways(),
+        resolveRuntimeActiveGateway(),
+      ]);
+      const activeGatewayId =
+        activeResolution.status === 'resolved' ? activeResolution.gatewayId : undefined;
       res.json({
         success: true,
-        gateways: buildPublicGatewayList(runtime),
+        gateways: buildPublicGatewayList(runtime, activeGatewayId),
+        activeGatewayId: activeGatewayId || null,
+        checkoutAvailable:
+          Boolean(activeGatewayId && isGatewayConfigured(runtime[activeGatewayId as PaymentGatewayId])),
         devTestCheckoutAvailable: process.env.NODE_ENV !== 'production',
       });
     } catch (err) {
@@ -339,13 +355,20 @@ export function createApiRouter() {
   router.get(
     '/admin/payment-gateways',
     requireAuth,
-    requireAdmin,
+    requireSuperAdmin,
     async (req: AuthedRequest, res: Response) => {
       try {
-        const runtime = await getRuntimePaymentGateways(req.idToken);
+        const [runtime, activeResolution] = await Promise.all([
+          getRuntimePaymentGateways(req.idToken),
+          resolveRuntimeActiveGateway(req.idToken),
+        ]);
+        const activeGatewayId =
+          activeResolution.status === 'resolved' ? activeResolution.gatewayId : undefined;
         res.json({
           success: true,
-          gateways: buildAdminGatewayList(runtime),
+          gateways: buildAdminGatewayList(runtime, activeGatewayId),
+          activeGatewayId: activeGatewayId || null,
+          activeGatewayStatus: activeResolution.status,
         });
       } catch (err) {
         res.status(500).json({
@@ -359,7 +382,7 @@ export function createApiRouter() {
   router.put(
     '/admin/payment-gateways',
     requireAuth,
-    requireAdmin,
+    requireSuperAdmin,
     async (req: AuthedRequest, res: Response) => {
       const actor = req.user!;
       const idToken = req.idToken!;
@@ -388,6 +411,7 @@ export function createApiRouter() {
           webhookSecret:
             typeof item.webhookSecret === 'string' ? item.webhookSecret : undefined,
           clearWebhookSecret: item.clearWebhookSecret === true,
+          clearCredentials: item.clearCredentials === true,
           secondaryName:
             typeof item.secondaryName === 'string' ? item.secondaryName : undefined,
           merchantCode:
@@ -401,43 +425,51 @@ export function createApiRouter() {
       }
 
       try {
+        const previousResolution = await resolveRuntimeActiveGateway(idToken);
+        const previousActiveGatewayId =
+          previousResolution.status === 'resolved'
+            ? previousResolution.gatewayId
+            : null;
+        const auditId = generateId('aud');
+        const requestedActiveGatewayId =
+          typeof req.body?.activeGatewayId === 'string' &&
+          req.body.activeGatewayId in PAYMENT_GATEWAY_META
+            ? (req.body.activeGatewayId as PaymentGatewayId)
+            : undefined;
         const saved = await savePaymentGatewayConfigs({
           updates,
+          activeGatewayId: requestedActiveGatewayId,
           actorUid: actor.uid,
+          auditId,
+          previousActiveGatewayId,
           idToken,
         });
 
-        const auditId = generateId('aud');
-        await commitWrites(
-          [
-            {
-              docPath: `auditLogs/${auditId}`,
-              data: {
-                auditId,
-                actorId: actor.uid,
-                action: 'ADMIN_PAYMENT_GATEWAYS_UPDATED',
-                entityType: 'paymentGateways',
-                entityId: 'payment_gateways',
-                details: {
-                  updatedGateways: updates.map((u) => ({
-                    gatewayId: u.gatewayId,
-                    enabled: u.enabled,
-                    mode: u.mode,
-                    secretUpdated: Boolean(u.secretKey || u.clearSecretKey),
-                  })),
-                },
-                timestamp: SERVER_TIMESTAMP_SENTINEL,
-              },
-            },
-          ],
-          idToken
-        );
-
         res.json({
           success: true,
-          gateways: buildAdminGatewayList(saved),
+          gateways: buildAdminGatewayList(
+            saved,
+            requestedActiveGatewayId || previousActiveGatewayId || undefined
+          ),
+          activeGatewayId:
+            requestedActiveGatewayId || previousActiveGatewayId || null,
         });
       } catch (err) {
+        if (err instanceof PendingCredentialDependencyError) {
+          res.status(409).json({
+            error: err.message,
+            gatewayId: err.gatewayId,
+            outstandingOrderIds: err.orderIds,
+          });
+          return;
+        }
+        if (
+          err instanceof Error &&
+          err.message.includes('active payment gateway cannot be cleared')
+        ) {
+          res.status(409).json({ error: err.message });
+          return;
+        }
         res.status(500).json({
           error: err instanceof Error ? err.message : 'Failed to save payment gateway settings',
         });
@@ -2763,7 +2795,7 @@ export function createApiRouter() {
     }
   );
 
-  async function fulfillPaidOrder(params: {
+  async function fulfillPaidOrderLegacy(params: {
     order: Record<string, unknown>;
     orderId: string;
     provider: 'razorpay' | 'cashfree' | 'easebuzz' | 'google_upi' | 'dev_test';
@@ -2830,6 +2862,9 @@ export function createApiRouter() {
         data: {
           paymentStatus: 'paid',
           fulfilmentStatus: tagType === 'digital' ? 'delivered' : 'processing',
+          verifiedProvider: params.provider,
+          verifiedProviderOrderId: params.providerOrderId,
+          verifiedProviderPaymentId: params.providerPaymentId,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
         },
         mergeFields: ['paymentStatus', 'fulfilmentStatus', 'updatedAt'],
@@ -3104,6 +3139,341 @@ export function createApiRouter() {
     };
   }
 
+  async function fulfillPaidOrder(params: {
+    order: Record<string, unknown>;
+    orderId: string;
+    provider: 'razorpay' | 'cashfree' | 'easebuzz' | 'google_upi' | 'dev_test';
+    providerOrderId: string;
+    providerPaymentId: string;
+    mode: 'production' | 'test';
+    idToken?: string;
+    allowPhysicalProvisioning: boolean;
+  }) {
+    const adminDb = getAdminDb();
+    if (!adminDb) {
+      throw new Error(
+        'Atomic payment fulfilment is unavailable because the Firebase Admin SDK is not configured.'
+      );
+    }
+    const prefixMap: Record<typeof params.provider, string> = {
+      razorpay: 'rp',
+      cashfree: 'cf',
+      easebuzz: 'eb',
+      google_upi: 'upi',
+      dev_test: 'tst',
+    };
+    const providerPaymentKey = sanitizeText(
+      params.providerPaymentId.replace(/[^a-zA-Z0-9_-]/g, '_'),
+      128
+    );
+    const paymentId =
+      params.provider !== 'dev_test' && providerPaymentKey
+        ? `${prefixMap[params.provider]}_${providerPaymentKey}`.slice(0, 120)
+        : generateId('pay');
+    const orderRef = adminDb.doc(`orders/${params.orderId}`);
+    const paymentRef = adminDb.doc(`payments/${paymentId}`);
+    const claimRef = adminDb.doc(`paymentFulfilmentClaims/${paymentId}`);
+
+    return adminDb.runTransaction(async (transaction) => {
+      const [orderSnap, paymentSnap, claimSnap] = await Promise.all([
+        transaction.get(orderRef),
+        transaction.get(paymentRef),
+        transaction.get(claimRef),
+      ]);
+      if (!orderSnap.exists) {
+        throw new Error('Order not found during atomic fulfilment.');
+      }
+      const order = orderSnap.data() as Record<string, unknown>;
+      const savedGateway = String(order.paymentGatewayId || '');
+      const selectedGateway = String(order.selectedGateway || '');
+      const savedProviderOrderId = sanitizeText(order.providerOrderId, 128);
+      const authenticPaymentId = sanitizeText(params.providerPaymentId, 128);
+      const savedAmount = Number(order.totalAmount || 0);
+      const savedMode =
+        order.paymentGatewayMode === 'live'
+          ? 'production'
+          : order.paymentGatewayMode === 'sandbox'
+            ? 'test'
+            : null;
+      if (params.provider !== 'dev_test' && (!savedMode || savedMode !== params.mode)) {
+        throw new Error('Saved order payment mode is missing or does not match the verified payment mode.');
+      }
+      if (!savedGateway || savedGateway !== params.provider) {
+        throw new Error('Saved order payment gateway does not match the verified provider.');
+      }
+      if (selectedGateway && selectedGateway !== savedGateway) {
+        throw new Error('Saved order selected gateway conflicts with paymentGatewayId.');
+      }
+      if (!savedProviderOrderId || savedProviderOrderId !== params.providerOrderId) {
+        throw new Error('Saved provider order ID does not match fulfilment context.');
+      }
+      if (!authenticPaymentId) {
+        throw new Error('A non-empty provider payment ID is required.');
+      }
+      if (!Number.isFinite(savedAmount) || savedAmount <= 0) {
+        throw new Error('Saved order amount is invalid.');
+      }
+      const previouslyVerifiedPaymentId = sanitizeText(
+        order.verifiedProviderPaymentId,
+        128
+      );
+      if (
+        previouslyVerifiedPaymentId &&
+        previouslyVerifiedPaymentId !== authenticPaymentId
+      ) {
+        throw new Error('Order is already associated with another provider payment ID.');
+      }
+      if (order.verifiedProvider && order.verifiedProvider !== params.provider) {
+        throw new Error('Order is already associated with another payment provider.');
+      }
+      if (
+        order.verifiedProviderOrderId &&
+        order.verifiedProviderOrderId !== params.providerOrderId
+      ) {
+        throw new Error('Order is already associated with another provider order ID.');
+      }
+      if (order.verifiedPaymentMode && order.verifiedPaymentMode !== params.mode) {
+        throw new Error('Order is already associated with another payment mode.');
+      }
+      if (String(order.userId || '') !== String(params.order.userId || order.userId || '')) {
+        throw new Error('Payment order user mismatch.');
+      }
+
+      const existingPayment =
+        paymentSnap.exists ? (paymentSnap.data() as Record<string, unknown>) : null;
+      if (
+        existingPayment &&
+        (
+          existingPayment.orderId !== params.orderId ||
+          existingPayment.provider !== params.provider ||
+          existingPayment.providerOrderId !== params.providerOrderId ||
+          existingPayment.providerPaymentId !== params.providerPaymentId ||
+          existingPayment.mode !== params.mode
+        )
+      ) {
+        throw new Error('Provider payment ID is already associated with another order or provider.');
+      }
+
+      const existingClaim =
+        claimSnap.exists ? (claimSnap.data() as Record<string, unknown>) : null;
+      if (
+        existingClaim &&
+        (
+          existingClaim.orderId !== params.orderId ||
+          existingClaim.provider !== params.provider ||
+          existingClaim.providerOrderId !== params.providerOrderId ||
+          existingClaim.providerPaymentId !== params.providerPaymentId
+        )
+      ) {
+        throw new Error('Fulfilment claim conflicts with another order or provider payment.');
+      }
+
+      let targetTagSnap: DocumentSnapshot | null = null;
+      const orderShipping =
+        (order.shippingDetails as Record<string, unknown> | undefined) || {};
+      const targetTagId = sanitizeText(orderShipping.targetTagId, 128);
+      const itemsForTarget = (order.items as Array<Record<string, unknown>>) || [];
+      const targetTagType = String(itemsForTarget[0]?.tagType || 'digital');
+      if (targetTagType === 'digital' && targetTagId) {
+        targetTagSnap = await transaction.get(adminDb.doc(`qrTags/${targetTagId}`));
+      }
+
+      if (order.paymentStatus === 'paid') {
+        const storedIdentityMatches =
+          order.verifiedProvider === params.provider &&
+          order.verifiedProviderOrderId === params.providerOrderId &&
+          previouslyVerifiedPaymentId === authenticPaymentId &&
+          order.verifiedPaymentMode === params.mode;
+        const paymentRecordMatches = Boolean(
+          existingPayment &&
+          existingPayment.status === 'captured' &&
+          existingPayment.orderId === params.orderId &&
+          existingPayment.provider === params.provider &&
+          existingPayment.providerOrderId === params.providerOrderId &&
+          existingPayment.providerPaymentId === authenticPaymentId &&
+          existingPayment.mode === params.mode
+        );
+        if (!storedIdentityMatches && !paymentRecordMatches) {
+          throw new Error('Order is already marked paid but the incoming payment identity does not match its verified payment record. Manual review is required.');
+        }
+        return {
+          alreadyPaid: true,
+          paymentId,
+          provisionedTags: [] as Array<{
+            tagId: string;
+            tagType: string;
+            publicToken: string;
+            activationPinFormatted?: string;
+          }>,
+        };
+      }
+      if (existingPayment || existingClaim) {
+        throw new Error('Payment fulfilment records already exist while the order is not marked paid. Manual recovery is required.');
+      }
+
+      const items = (order.items as Array<Record<string, unknown>>) || [];
+      const firstItem = items[0] || {};
+      const tagType = String(firstItem.tagType || 'digital');
+      const totalTags = Math.min(
+        Number(firstItem.tagCount || 1) * Number(firstItem.quantity || 1),
+        10
+      );
+      const ownerUserId = String(order.userId);
+      const provisionedTags: Array<{
+        tagId: string;
+        tagType: string;
+        publicToken: string;
+        activationPinFormatted?: string;
+      }> = [];
+
+      transaction.set(
+        orderRef,
+        {
+          paymentStatus: 'paid',
+          fulfilmentStatus: tagType === 'digital' ? 'delivered' : 'processing',
+          verifiedProvider: params.provider,
+          verifiedProviderOrderId: params.providerOrderId,
+          verifiedProviderPaymentId: authenticPaymentId,
+          verifiedPaymentMode: params.mode,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+      transaction.set(paymentRef, {
+        paymentId,
+        orderId: params.orderId,
+        userId: ownerUserId,
+        provider: params.provider,
+        providerOrderId: params.providerOrderId || params.orderId,
+        providerPaymentId: params.providerPaymentId,
+        amount: Number(order.totalAmount || 0),
+        currency: 'INR',
+        status: 'captured',
+        mode: params.mode,
+        verifiedAt: FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      transaction.set(claimRef, {
+        paymentId,
+        orderId: params.orderId,
+        provider: params.provider,
+        providerOrderId: params.providerOrderId,
+        providerPaymentId: params.providerPaymentId,
+        status: 'reserved',
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      let remainingToCreate = totalTags;
+      if (tagType === 'digital' && targetTagId) {
+        const tagRef = adminDb.doc(`qrTags/${targetTagId}`);
+        if (targetTagSnap?.exists) {
+          const existingTag = targetTagSnap.data() as Record<string, unknown>;
+          if (
+            existingTag.ownerId === ownerUserId &&
+            existingTag.tagType === 'digital'
+          ) {
+            const publicToken = String(existingTag.publicToken || '');
+            transaction.set(
+              tagRef,
+              {
+                orderId: params.orderId,
+                paymentStatus: 'paid',
+                status: 'pending_activation',
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+            provisionedTags.push({
+              tagId: targetTagId,
+              tagType: 'digital',
+              publicToken,
+            });
+            remainingToCreate = 0;
+          }
+        }
+      }
+
+      for (let i = 0; i < remainingToCreate; i++) {
+        const tagId = generateId('tag');
+        const publicToken = generateSecureToken(24);
+        const publicTokenHash = sha256Hex(publicToken);
+        const tagRef = adminDb.doc(`qrTags/${tagId}`);
+        const publicRef = adminDb.doc(`publicTagIndex/${publicTokenHash}`);
+        const routingRef = adminDb.doc(`tagRouting/${tagId}`);
+        transaction.set(tagRef, {
+          tagId,
+          publicToken,
+          publicTokenHash,
+          ownerId: ownerUserId,
+          orderId: params.orderId,
+          paymentStatus: 'paid',
+          tagType,
+          status: 'pending_activation',
+          scanCount: 0,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        transaction.set(publicRef, {
+          publicTokenHash,
+          tagId,
+          status: 'pending_activation',
+          allowAnonymousMessages: true,
+          allowMaskedCalls: false,
+          allowEmergency: true,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        transaction.set(routingRef, {
+          tagId,
+          ownerId: ownerUserId,
+          status: 'pending_activation',
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        if (tagType !== 'digital' && params.allowPhysicalProvisioning) {
+          const { rawPin, formattedPin } = generateActivationPin();
+          const pinSalt = generateSecureToken(12);
+          const { activationPinHash, pinHashVersion } =
+            createActivationPinCredentialHash(rawPin, pinSalt);
+          const inventoryId = generateId('inv');
+          transaction.set(adminDb.doc(`tagActivationCredentials/${tagId}`), {
+            tagId,
+            orderId: params.orderId,
+            pinSalt,
+            activationPinHash,
+            pinHashVersion,
+            status: 'pending',
+            failedAttempts: 0,
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          transaction.set(adminDb.doc(`tagInventory/${inventoryId}`), {
+            inventoryId,
+            tagId,
+            orderId: params.orderId,
+            tagType,
+            fulfilmentStatus: 'packaged',
+            assignmentStatus: 'assigned',
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          provisionedTags.push({
+            tagId,
+            tagType,
+            publicToken,
+            activationPinFormatted: formattedPin,
+          });
+        } else {
+          provisionedTags.push({ tagId, tagType, publicToken });
+        }
+      }
+
+      return {
+        alreadyPaid: false,
+        paymentId,
+        provisionedTags,
+      };
+    });
+  }
+
   // Create Checkout Order (INR) supporting Razorpay, Cashfree, Easebuzz, and Google UPI
   router.post('/orders/checkout', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
@@ -3136,29 +3506,20 @@ export function createApiRouter() {
       return;
     }
 
-    const requestedGatewayRaw = sanitizeText(req.body?.gateway, 40) as PaymentGatewayId | '';
-    const allGatewayIds = Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[];
-    const enabledGateways = allGatewayIds.filter((gid) => runtimeGateways[gid].enabled);
-
-    if (enabledGateways.length === 0) {
+    const activeResolution = await resolveRuntimeActiveGateway(idToken);
+    if (activeResolution.status === 'none') {
       res.status(503).json({
-        error: 'All payment gateways are currently disabled by the administrator.',
+        error: 'No active payment gateway is configured. Contact the administrator.',
       });
       return;
     }
-
-    let selectedGateway: PaymentGatewayId;
-    if (requestedGatewayRaw && requestedGatewayRaw in PAYMENT_GATEWAY_META) {
-      if (!runtimeGateways[requestedGatewayRaw].enabled) {
-        res.status(403).json({
-          error: `${PAYMENT_GATEWAY_META[requestedGatewayRaw].name} is currently disabled by the administrator.`,
-        });
-        return;
-      }
-      selectedGateway = requestedGatewayRaw;
-    } else {
-      selectedGateway = enabledGateways[0];
+    if (activeResolution.status === 'ambiguous') {
+      res.status(503).json({
+        error: 'Payment gateway selection is ambiguous. A Super Admin must select one active gateway.',
+      });
+      return;
     }
+    const selectedGateway = activeResolution.gatewayId;
 
     if (targetTagId) {
       const targetTag = await getDocByPath(`qrTags/${targetTagId}`, idToken);
@@ -3200,9 +3561,33 @@ export function createApiRouter() {
     const gwConfig = runtimeGateways[selectedGateway];
     const gatewayConfigured = isGatewayConfigured(gwConfig);
 
+    if (process.env.NODE_ENV === 'production' && gwConfig.mode !== 'live') {
+      res.status(400).json({
+        error: 'Sandbox payment gateways cannot be used for checkout in production.',
+      });
+      return;
+    }
+
     if (gwConfig.mode === 'live' && !gatewayConfigured) {
       res.status(400).json({
         error: `${PAYMENT_GATEWAY_META[selectedGateway].name} is in Live mode without merchant credentials configured. Configure credentials or switch to Sandbox mode in Admin → Payment Gateways.`,
+      });
+      return;
+    }
+
+    let checkoutCredentialVersionId: string;
+    try {
+      checkoutCredentialVersionId = await ensureCredentialVersionPersisted({
+        gatewayId: selectedGateway,
+        entry: gwConfig,
+        idToken,
+      });
+    } catch (err) {
+      res.status(503).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to persist the selected gateway credential version.',
       });
       return;
     }
@@ -3213,6 +3598,7 @@ export function createApiRouter() {
       let cashfreePaymentSessionId: string | null = null;
       let easebuzzAccessKey: string | null = null;
       let easebuzzPaymentUrl: string | null = null;
+      let easebuzzTxnId: string | null = null;
       let googleUpiUri: string | null = null;
 
       if (selectedGateway === 'razorpay' && gatewayConfigured) {
@@ -3353,6 +3739,7 @@ export function createApiRouter() {
         }
         easebuzzAccessKey = ebJson.data;
         easebuzzPaymentUrl = `${ebPayBase}/${ebJson.data}`;
+        easebuzzTxnId = orderId;
       } else if (selectedGateway === 'google_upi') {
         const vpa = gwConfig.primaryId || 'carping@okaxis';
         const merchantName = gwConfig.secondaryName || 'CarPing India';
@@ -3390,6 +3777,21 @@ export function createApiRouter() {
               totalAmount,
               currency: 'INR',
               selectedGateway,
+              paymentGatewayId: selectedGateway,
+              paymentGatewayMode: gwConfig.mode,
+              providerOrderId:
+                selectedGateway === 'easebuzz'
+                  ? easebuzzTxnId || orderId
+                  : razorpayOrderId ||
+                    cashfreeOrderId ||
+                    orderId,
+              providerSessionId:
+                cashfreePaymentSessionId ||
+                easebuzzPaymentUrl ||
+                googleUpiUri ||
+                null,
+              credentialVersionId: checkoutCredentialVersionId,
+              credentialVersion: checkoutCredentialVersionId,
               paymentStatus: 'pending',
               fulfilmentStatus: 'pending',
               shippingDetails: {
@@ -3447,6 +3849,7 @@ export function createApiRouter() {
                 mode: gwConfig.mode,
                 accessKey: easebuzzAccessKey,
                 paymentUrl: easebuzzPaymentUrl,
+                  txnId: easebuzzTxnId,
               }
             : null,
         googleUpi:
@@ -3468,19 +3871,116 @@ export function createApiRouter() {
     }
   });
 
+  // Super Admin-only manual UPI settlement reconciliation
+  router.post(
+    '/admin/payments/reconcile',
+    requireAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const user = req.user!;
+      const idToken = req.idToken!;
+      const orderId = sanitizeText(req.body?.orderId, 128);
+      const outcome = req.body?.outcome === 'paid'
+        ? 'paid'
+        : req.body?.outcome === 'failed'
+          ? 'failed'
+          : '';
+      const note = sanitizeText(req.body?.note, 500);
+      const reference = sanitizeText(req.body?.reference, 128);
+      if (!orderId || !outcome || note.length < 3 || !reference) {
+        res.status(400).json({
+          error: 'orderId, outcome, meaningful note, and settlement reference are required.',
+        });
+        return;
+      }
+      const order = await getDocByPath(`orders/${orderId}`, idToken);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      const savedGateway = String(order.paymentGatewayId || order.selectedGateway || '');
+      if (savedGateway !== 'google_upi') {
+        res.status(400).json({ error: 'Manual reconciliation is only supported for Direct UPI orders.' });
+        return;
+      }
+      if (order.paymentStatus === 'paid') {
+        res.json({ success: true, alreadyPaid: true, orderId });
+        return;
+      }
+      if (outcome === 'failed') {
+        await commitWrites([
+          {
+            docPath: `orders/${orderId}`,
+            data: {
+              paymentStatus: 'failed',
+              reconciliation: {
+                outcome: 'failed',
+                reference,
+                note,
+                reconciledByUid: user.uid,
+                reconciledAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: ['paymentStatus', 'reconciliation', 'updatedAt'],
+          },
+        ], idToken);
+      } else {
+        const fulfilment = await fulfillPaidOrder({
+          order,
+          orderId,
+          provider: 'google_upi',
+          providerOrderId: orderId,
+          providerPaymentId: reference,
+          mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
+          idToken,
+          allowPhysicalProvisioning: true,
+        });
+        if (!fulfilment.alreadyPaid) {
+          await commitWrites([
+            {
+              docPath: `orders/${orderId}`,
+              data: {
+                reconciliation: {
+                  outcome: 'paid',
+                  reference,
+                  note,
+                  reconciledByUid: user.uid,
+                  reconciledAt: SERVER_TIMESTAMP_SENTINEL,
+                },
+              },
+              mergeFields: ['reconciliation'],
+            },
+          ], idToken);
+        }
+      }
+
+      const auditId = generateId('aud');
+      await commitWrites([
+        {
+          docPath: `auditLogs/${auditId}`,
+          data: {
+            auditId,
+            actorId: user.uid,
+            actorRole: 'super_admin',
+            action: 'PAYMENT_RECONCILIATION',
+            entityType: 'order',
+            entityId: orderId,
+            gatewayId: 'google_upi',
+            details: { outcome, reference, note },
+            timestamp: SERVER_TIMESTAMP_SENTINEL,
+          },
+        },
+      ], idToken);
+      res.json({ success: true, alreadyPaid: outcome === 'paid' && order.paymentStatus === 'paid', orderId });
+    }
+  );
+
   // Server-Side Payment Verification & Tag/PIN Fulfilment
   router.post('/payments/verify', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const idToken = req.idToken!;
     const orderId = sanitizeText(req.body?.orderId, 128);
-    const requestedMode = String(req.body?.mode || 'dev_test');
-    const mode: 'razorpay' | 'cashfree' | 'easebuzz' | 'google_upi' | 'dev_test' =
-      requestedMode === 'razorpay' ||
-      requestedMode === 'cashfree' ||
-      requestedMode === 'easebuzz' ||
-      requestedMode === 'google_upi'
-        ? requestedMode
-        : 'dev_test';
 
     if (!orderId) {
       res.status(400).json({ error: 'orderId is required' });
@@ -3500,24 +4000,78 @@ export function createApiRouter() {
         res.json({ success: true, alreadyPaid: true, orderId, provisionedTags: [] });
         return;
       }
+      const savedGateway = String(
+        order.paymentGatewayId || order.selectedGateway || ''
+      ) as PaymentGatewayId;
+      if (
+        savedGateway !== 'razorpay' &&
+        savedGateway !== 'cashfree' &&
+        savedGateway !== 'easebuzz' &&
+        savedGateway !== 'google_upi'
+      ) {
+        res.status(409).json({
+          error: 'This legacy order has no safe saved payment gateway context and cannot be automatically verified.',
+        });
+        return;
+      }
+      const savedGatewayMode = order.paymentGatewayMode;
+      if (savedGatewayMode !== 'live' && savedGatewayMode !== 'sandbox') {
+        res.status(409).json({
+          error: 'This order has no valid saved payment mode and cannot be automatically verified. Preserve it for authorized manual review.',
+        });
+        return;
+      }
+      const credentialVersionId = String(
+        order.credentialVersionId || order.credentialVersion || ''
+      );
+      const historicalGateway = await getCredentialsForOrder(
+        savedGateway,
+        credentialVersionId || undefined,
+        idToken
+      );
+      if (credentialVersionId && !historicalGateway) {
+        res.status(409).json({
+          error: 'The credential version saved on this order is unavailable. The order cannot be safely verified.',
+        });
+        return;
+      }
+      if (historicalGateway && historicalGateway.mode !== savedGatewayMode) {
+        res.status(409).json({
+          error: 'The saved payment mode does not match the historical credential version. The order cannot be safely verified.',
+        });
+        return;
+      }
+      if (!credentialVersionId && savedGateway !== 'google_upi') {
+        res.status(409).json({
+          error: 'This legacy order has no credential version and cannot be automatically verified. Preserve it for authorized manual review.',
+        });
+        return;
+      }
+      const mode = savedGateway;
 
       let providerOrderId = orderId;
       let providerPaymentId = '';
       let paymentEnvMode: 'production' | 'test' = 'test';
 
       if (mode === 'razorpay') {
-        const gw = runtimeGateways.razorpay;
-        if (!gw.enabled) {
-          res.status(403).json({ error: 'Razorpay gateway is currently disabled by admin.' });
-          return;
-        }
+        const gw = historicalGateway;
+        if (!gw) { res.status(409).json({ error:'Razorpay historical credentials are unavailable.' }); return; }
         const razorpayOrderId = sanitizeText(req.body?.razorpay_order_id, 128);
         const razorpayPaymentId = sanitizeText(req.body?.razorpay_payment_id, 128);
         const razorpaySignature = sanitizeText(req.body?.razorpay_signature, 256);
         const keyId = gw.primaryId;
         const secret = gw.secretKey;
+        const savedProviderOrderId = sanitizeText(order.providerOrderId, 128);
+        if (!savedProviderOrderId) {
+          res.status(409).json({ error: 'Razorpay provider order ID is missing from the saved order.' });
+          return;
+        }
         if (!keyId || !secret || !razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
           res.status(400).json({ error: 'Incomplete Razorpay signature payload.' });
+          return;
+        }
+        if (razorpayOrderId !== savedProviderOrderId) {
+          res.status(400).json({ error: 'Razorpay order ID does not match the saved provider order.' });
           return;
         }
         const expectedSig = crypto
@@ -3549,26 +4103,57 @@ export function createApiRouter() {
         const rpOrder = rpOrderParsed.data;
         const linkedOrderId = rpOrder.receipt || rpOrder.notes?.carpingOrderId;
         const expectedPaise = Math.round(Number(order.totalAmount || 0) * 100);
-        if (linkedOrderId !== orderId || Number(rpOrder.amount || 0) !== expectedPaise) {
-          res.status(400).json({ error: 'Razorpay order amount or receipt mismatch.' });
+        if (
+          rpOrder.id !== savedProviderOrderId ||
+          linkedOrderId !== orderId ||
+          Number(rpOrder.amount || 0) !== expectedPaise
+        ) {
+          res.status(400).json({ error: 'Razorpay order ID, amount or receipt mismatch.' });
+          return;
+        }
+
+        const rpPaymentRes = await fetch(
+          `https://api.razorpay.com/v1/payments/${encodeURIComponent(razorpayPaymentId)}`,
+          { headers: { Authorization: `Basic ${auth}` } }
+        );
+        const rpPaymentParsed = await safeReadExternalJson<{
+          id?: string;
+          order_id?: string;
+          status?: string;
+          amount?: number;
+          currency?: string;
+        }>(rpPaymentRes, 'Razorpay');
+        const rpPayment = rpPaymentParsed.data;
+        if (
+          !rpPaymentParsed.ok ||
+          rpPayment?.id !== razorpayPaymentId ||
+          rpPayment.order_id !== savedProviderOrderId ||
+          rpPayment.status !== 'captured' ||
+          rpPayment.currency !== 'INR' ||
+          Number(rpPayment.amount || 0) !== expectedPaise
+        ) {
+          res.status(400).json({
+            error: 'Razorpay payment is not captured for the saved order, amount and currency.',
+          });
           return;
         }
 
         providerOrderId = razorpayOrderId;
         providerPaymentId = razorpayPaymentId;
-        paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
+        paymentEnvMode = savedGatewayMode === 'live' ? 'production' : 'test';
       } else if (mode === 'cashfree') {
-        const gw = runtimeGateways.cashfree;
-        if (!gw.enabled) {
-          res.status(403).json({ error: 'Cashfree gateway is currently disabled by admin.' });
-          return;
-        }
+        const gw = historicalGateway;
+        if (!gw) { res.status(409).json({ error:'Cashfree historical credentials are unavailable.' }); return; }
         if (isGatewayConfigured(gw)) {
           const cfBaseUrl =
-            gw.mode === 'live'
+            savedGatewayMode === 'live'
               ? 'https://api.cashfree.com/pg'
               : 'https://sandbox.cashfree.com/pg';
-          const cfOrderId = sanitizeText(req.body?.cashfreeOrderId || orderId, 128);
+          const cfOrderId = sanitizeText(order.providerOrderId, 128);
+          if (!cfOrderId) {
+            res.status(409).json({ error: 'Cashfree provider order ID is missing from the saved order.' });
+            return;
+          }
           const cfRes = await fetch(
             `${cfBaseUrl}/orders/${encodeURIComponent(cfOrderId)}`,
             {
@@ -3584,6 +4169,7 @@ export function createApiRouter() {
             cf_order_id?: string;
             order_status?: string;
             order_amount?: number;
+            order_currency?: string;
           }>(cfRes, 'Cashfree');
           if (!cfParsed.ok || !cfParsed.data) {
             res.status(502).json({
@@ -3592,40 +4178,82 @@ export function createApiRouter() {
             return;
           }
           const cfData = cfParsed.data;
+          if (cfData.order_id !== cfOrderId) {
+            res.status(400).json({ error: 'Cashfree returned order ID does not match the saved provider order.' });
+            return;
+          }
           if (cfData.order_status !== 'PAID') {
             res.status(400).json({
               error: `Cashfree order is not paid yet (status: ${cfData.order_status || 'PENDING'}).`,
             });
             return;
           }
-          if (Number(cfData.order_amount || 0) < Number(order.totalAmount || 0)) {
-            res.status(400).json({ error: 'Cashfree paid amount is less than order total.' });
+          if (Number(cfData.order_amount || 0) !== Number(order.totalAmount || 0)) {
+            res.status(400).json({ error: 'Cashfree paid amount does not match order total.' });
             return;
           }
-          providerOrderId = cfData.order_id || cfOrderId;
-          providerPaymentId = sanitizeText(
-            req.body?.cashfreePaymentId || cfData.cf_order_id || cfOrderId,
-            128
+          if (cfData.order_currency !== 'INR') {
+            res.status(400).json({ error: 'Cashfree order currency mismatch.' });
+            return;
+          }
+          const cfPaymentsRes = await fetch(
+            `${cfBaseUrl}/orders/${encodeURIComponent(cfOrderId)}/payments`,
+            {
+              headers: {
+                'x-client-id': gw.primaryId,
+                'x-client-secret': gw.secretKey,
+                'x-api-version': '2023-08-01',
+              },
+            }
           );
-          paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
-        } else if (gw.mode === 'live' || process.env.NODE_ENV === 'production') {
-          res.status(503).json({ error: 'Cashfree credentials are not configured.' });
-          return;
+          const cfPaymentsParsed = await safeReadExternalJson<
+            Array<{
+              cf_payment_id?: string;
+              payment_status?: string;
+              payment_amount?: number;
+              payment_currency?: string;
+            }>
+          >(cfPaymentsRes, 'Cashfree');
+          const successfulPayment = cfPaymentsParsed.data?.find(
+            (payment) =>
+              payment.payment_status === 'SUCCESS' &&
+              Number(payment.payment_amount || 0) === Number(order.totalAmount || 0) &&
+              payment.payment_currency === 'INR'
+          );
+          if (!cfPaymentsParsed.ok || !successfulPayment?.cf_payment_id) {
+            res.status(400).json({
+              error: 'Cashfree has no successful provider payment record for the saved order.',
+            });
+            return;
+          }
+          providerOrderId = cfOrderId;
+          providerPaymentId = successfulPayment.cf_payment_id;
+          paymentEnvMode = savedGatewayMode === 'live' ? 'production' : 'test';
         } else {
-          providerPaymentId = sanitizeText(req.body?.cashfreePaymentId, 128) || `cf_test_${orderId}`;
-          paymentEnvMode = 'test';
+          res.status(503).json({ error: 'Cashfree historical credentials are not configured.' });
+          return;
         }
       } else if (mode === 'easebuzz') {
-        const gw = runtimeGateways.easebuzz;
-        if (!gw.enabled) {
-          res.status(403).json({ error: 'Easebuzz gateway is currently disabled by admin.' });
+        const gw = historicalGateway;
+        if (!gw) { res.status(409).json({ error:'Easebuzz historical credentials are unavailable.' }); return; }
+        const txnid = sanitizeText(req.body?.txnid || orderId, 128);
+        const savedProviderOrderId = sanitizeText(order.providerOrderId, 128);
+        if (!savedProviderOrderId) {
+          res.status(409).json({ error: 'Easebuzz transaction ID is missing from the saved order.' });
           return;
         }
-        const txnid = sanitizeText(req.body?.txnid || orderId, 128);
+        if (txnid !== savedProviderOrderId) {
+          res.status(400).json({ error: 'Easebuzz transaction ID does not match the saved order.' });
+          return;
+        }
         const easepayid = sanitizeText(req.body?.easepayid, 128);
         const reverseHash = sanitizeText(req.body?.hash, 256);
 
         if (isGatewayConfigured(gw) && reverseHash) {
+          if (!easepayid) {
+            res.status(400).json({ error: 'Easebuzz callback has no genuine easepayid.' });
+            return;
+          }
           const ebStatus = sanitizeText(req.body?.status, 40) || 'success';
           const ebEmail = sanitizeText(req.body?.email, 160) || user.email || '';
           const ebFirst = sanitizeText(req.body?.firstname, 80) || user.name || '';
@@ -3641,13 +4269,17 @@ export function createApiRouter() {
             res.status(400).json({ error: 'Easebuzz payment signature verification failed.' });
             return;
           }
+          if (Number(ebAmt) !== Number(order.totalAmount || 0)) {
+            res.status(400).json({ error: 'Easebuzz payment amount mismatch.' });
+            return;
+          }
           providerOrderId = txnid;
-          providerPaymentId = easepayid || txnid;
-          paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
+          providerPaymentId = easepayid;
+          paymentEnvMode = savedGatewayMode === 'live' ? 'production' : 'test';
         } else if (isGatewayConfigured(gw)) {
           // Retrieve status directly from Easebuzz Transaction API
           const retrieveUrl =
-            gw.mode === 'live'
+            savedGatewayMode === 'live'
               ? 'https://dashboard.easebuzz.in/transaction/v2/retrieve'
               : 'https://testdashboard.easebuzz.in/transaction/v2/retrieve';
           const amountStr = Number(order.totalAmount || 0).toFixed(2);
@@ -3661,13 +4293,13 @@ export function createApiRouter() {
               .slice(-10) || '9999999999';
           const hash = crypto
             .createHash('sha512')
-            .update(`${gw.primaryId}|${orderId}|${amountStr}|${email}|${phone}|${gw.secretKey}`)
+            .update(`${gw.primaryId}|${savedProviderOrderId}|${amountStr}|${email}|${phone}|${gw.secretKey}`)
             .digest('hex');
           const ebRes = await fetch(retrieveUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({
-              txnid: orderId,
+              txnid: savedProviderOrderId,
               key: gw.primaryId,
               amount: amountStr,
               email,
@@ -3677,10 +4309,16 @@ export function createApiRouter() {
           });
           const ebParsed = await safeReadExternalJson<{
             status?: boolean;
-            msg?: { status?: string; easepayid?: string; amount?: string };
+            msg?: { status?: string; easepayid?: string; amount?: string; txnid?: string };
           }>(ebRes, 'Easebuzz');
           const ebJson = ebParsed.data;
-          if (!ebParsed.ok || !ebJson?.status || ebJson.msg?.status?.toLowerCase() !== 'success') {
+          if (
+            !ebParsed.ok ||
+            !ebJson?.status ||
+            ebJson.msg?.status?.toLowerCase() !== 'success' ||
+            (ebJson.msg?.txnid && ebJson.msg.txnid !== savedProviderOrderId) ||
+            Number(ebJson.msg?.amount || 0) !== Number(order.totalAmount || 0)
+          ) {
             res.status(400).json({
               error:
                 ebParsed.parseError ||
@@ -3688,43 +4326,51 @@ export function createApiRouter() {
             });
             return;
           }
-          providerOrderId = orderId;
-          providerPaymentId = ebJson.msg?.easepayid || orderId;
-          paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
-        } else if (gw.mode === 'live' || process.env.NODE_ENV === 'production') {
+          if (!sanitizeText(ebJson.msg?.easepayid, 128)) {
+            res.status(400).json({ error: 'Easebuzz transaction retrieval has no genuine easepayid.' });
+            return;
+          }
+          providerOrderId = savedProviderOrderId;
+          providerPaymentId = sanitizeText(ebJson.msg?.easepayid, 128);
+          paymentEnvMode = savedGatewayMode === 'live' ? 'production' : 'test';
+        } else {
           res.status(503).json({ error: 'Easebuzz credentials are not configured.' });
           return;
-        } else {
-          providerOrderId = orderId;
-          providerPaymentId = easepayid || `eb_test_${orderId}`;
-          paymentEnvMode = 'test';
         }
       } else if (mode === 'google_upi') {
-        const gw = runtimeGateways.google_upi;
-        if (!gw.enabled) {
-          res.status(403).json({ error: 'Google UPI gateway is currently disabled by admin.' });
-          return;
-        }
-        if (gw.mode === 'live' && !isGatewayConfigured(gw)) {
+        const gw = historicalGateway || runtimeGateways.google_upi;
+        if (savedGatewayMode === 'live' && !isGatewayConfigured(gw)) {
           res.status(503).json({ error: 'Google UPI merchant VPA is not configured.' });
           return;
         }
         const utrRaw = sanitizeText(req.body?.utrNumber, 64).replace(/\s+/g, '');
-        const isSandboxTest =
-          Boolean(req.body?.sandboxConfirm) &&
-          gw.mode !== 'live' &&
-          process.env.NODE_ENV !== 'production';
-        if (!isSandboxTest && (!utrRaw || !/^[a-zA-Z0-9]{8,36}$/.test(utrRaw))) {
+        if (!utrRaw || !/^[a-zA-Z0-9]{8,36}$/.test(utrRaw)) {
           res.status(400).json({
             error: 'Enter a valid 8–36 character UPI UTR / Google Pay Transaction Reference ID.',
           });
           return;
         }
-        providerOrderId = orderId;
-        providerPaymentId = utrRaw || `GPAYTEST${Date.now().toString().slice(-8)}`;
-        paymentEnvMode = gw.mode === 'live' ? 'production' : 'test';
-      } else if (process.env.NODE_ENV === 'production') {
-        res.status(403).json({ error: 'Test checkout is disabled in production mode.' });
+        await commitWrites([
+          {
+            docPath: `orders/${orderId}`,
+            data: {
+              unverifiedUpiClaim: {
+                utrNumber: utrRaw,
+                submittedAt: SERVER_TIMESTAMP_SENTINEL,
+                status: 'pending_reconciliation',
+              },
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: ['unverifiedUpiClaim', 'updatedAt'],
+          },
+        ], idToken);
+        res.json({
+          success: false,
+          pendingReconciliation: true,
+          orderId,
+          provider: 'google_upi',
+          error: 'UPI payment is pending verification. A Super Admin must reconcile the settlement.',
+        });
         return;
       }
 
@@ -3757,20 +4403,7 @@ export function createApiRouter() {
 
   // Razorpay Webhook Handler with Raw-Body HMAC Verification & Idempotent Reconciliation
   router.post('/webhooks/razorpay', async (req: RawBodyRequest, res: Response) => {
-    const runtimeGateways = await getRuntimePaymentGateways();
-    const secret =
-      runtimeGateways.razorpay.webhookSecret || process.env.RAZORPAY_WEBHOOK_SECRET || '';
     const signature = String(req.headers['x-razorpay-signature'] || '');
-    if (!secret) {
-      res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
-      return;
-    }
-    const rawPayload = req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8');
-    const expected = crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
-    if (!timingSafeEqualHex(expected, signature)) {
-      res.status(400).json({ error: 'Invalid webhook signature.' });
-      return;
-    }
 
     if (!getAdminDb()) {
       res.status(503).json({
@@ -3786,6 +4419,8 @@ export function createApiRouter() {
             id?: string;
             order_id?: string;
             amount?: number;
+            currency?: string;
+            status?: string;
             notes?: { carpingOrderId?: string };
           }
         | undefined;
@@ -3806,10 +4441,54 @@ export function createApiRouter() {
         128
       );
       const providerPaymentId = sanitizeText(paymentEntity?.id, 128);
-      const providerOrderId = sanitizeText(
-        paymentEntity?.order_id || orderEntity?.id,
-        128
-      );
+      const providerOrderId = sanitizeText(paymentEntity?.order_id, 128);
+      if (!carpingOrderId) {
+        res.status(400).json({ error: 'Razorpay webhook has no linked CarPing order.' });
+        return;
+      }
+
+      if (carpingOrderId) {
+        const orderForSecret = await getDocByPath(`orders/${carpingOrderId}`);
+        if (orderForSecret) {
+          if (String(orderForSecret.paymentGatewayId || orderForSecret.selectedGateway || '') !== 'razorpay') {
+            res.status(400).json({ error: 'Webhook provider does not match the order payment gateway.' });
+            return;
+          }
+          const credentialVersionId = String(
+            orderForSecret.credentialVersionId || orderForSecret.credentialVersion || ''
+          );
+          const historical = await getCredentialsForOrder(
+            'razorpay',
+            credentialVersionId || undefined
+          );
+          if (credentialVersionId && !historical) {
+            res.status(409).json({ error: 'Razorpay historical webhook credentials are unavailable.' });
+            return;
+          }
+          const runtimeGateways = await getRuntimePaymentGateways();
+          const secret =
+            historical
+              ? historical.webhookSecret
+              : (!credentialVersionId
+                  ? (runtimeGateways.razorpay.webhookSecret || process.env.RAZORPAY_WEBHOOK_SECRET || '')
+                  : '');
+          if (!secret) {
+            res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
+            return;
+          }
+          const rawPayload = req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+          const expected = crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
+          if (!timingSafeEqualHex(expected, signature)) {
+            res.status(400).json({ error: 'Invalid webhook signature.' });
+            return;
+          }
+        } else if (!getAdminDb()) {
+          res.status(503).json({
+            error: 'Firebase Admin SDK service account not configured for webhook reconciliation.',
+          });
+          return;
+        }
+      }
 
       if ((event === 'order.paid' || event === 'payment.captured') && carpingOrderId) {
         const order = await getDocByPath(`orders/${carpingOrderId}`);
@@ -3817,10 +4496,39 @@ export function createApiRouter() {
           res.json({ received: true, ignored: true, reason: 'order_not_found' });
           return;
         }
-        const paidPaise = Number(paymentEntity?.amount || orderEntity?.amount_paid || 0);
+        if (String(order.paymentGatewayId || order.selectedGateway || '') !== 'razorpay') {
+          res.status(400).json({ error: 'Webhook provider does not match the order payment gateway.' });
+          return;
+        }
+        if (!providerPaymentId) {
+          res.status(400).json({ error: 'Razorpay webhook has no provider payment ID.' });
+          return;
+        }
+        const savedProviderOrderId = sanitizeText(order.providerOrderId, 128);
+        if (!savedProviderOrderId || !providerOrderId) {
+          res.status(400).json({ error: 'Razorpay provider order ID is missing.' });
+          return;
+        }
+        if (savedProviderOrderId !== providerOrderId) {
+          res.status(400).json({ error: 'Razorpay webhook order ID mismatch.' });
+          return;
+        }
+        if (orderEntity?.id && orderEntity.id !== providerOrderId) {
+          res.status(400).json({ error: 'Razorpay payment and order entities reference different provider orders.' });
+          return;
+        }
+        if (!paymentEntity || paymentEntity.status !== 'captured') {
+          res.status(400).json({ error: 'Razorpay webhook must contain a captured payment entity.' });
+          return;
+        }
+        if (paymentEntity.currency !== 'INR') {
+          res.status(400).json({ error: 'Razorpay currency is missing or does not match INR.' });
+          return;
+        }
+        const paidPaise = Number(paymentEntity.amount);
         const expectedPaise = Math.round(Number(order.totalAmount || 0) * 100);
-        if (paidPaise < expectedPaise) {
-          res.status(400).json({ error: 'Captured amount is less than order total.' });
+        if (!Number.isSafeInteger(paidPaise) || paidPaise <= 0 || paidPaise !== expectedPaise) {
+          res.status(400).json({ error: 'Razorpay captured amount does not match order total.' });
           return;
         }
 
@@ -3829,8 +4537,8 @@ export function createApiRouter() {
           orderId: carpingOrderId,
           provider: 'razorpay',
           providerOrderId: providerOrderId || carpingOrderId,
-          providerPaymentId: providerPaymentId || providerOrderId || carpingOrderId,
-          mode: 'production',
+          providerPaymentId,
+          mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
           allowPhysicalProvisioning: true,
         });
 
@@ -3866,7 +4574,7 @@ export function createApiRouter() {
                   amount: Number(order.totalAmount || 0),
                   currency: 'INR',
                   status: 'failed',
-                  mode: 'production',
+                  mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
                   createdAt: SERVER_TIMESTAMP_SENTINEL,
                 },
               },
@@ -3883,34 +4591,94 @@ export function createApiRouter() {
     }
   });
 
+  // Easebuzz callback verification
+  router.post('/webhooks/easebuzz', async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const txnid = sanitizeText(body.txnid, 128);
+      if (!txnid) {
+        res.status(400).json({ error: 'Easebuzz callback has no transaction ID.' });
+        return;
+      }
+      const order = await getDocByPath(`orders/${txnid}`);
+      if (!order) {
+        res.json({ received: true, ignored: true, reason: 'order_not_found' });
+        return;
+      }
+      if (String(order.paymentGatewayId || order.selectedGateway || '') !== 'easebuzz') {
+        res.status(400).json({ error: 'Callback provider does not match the order payment gateway.' });
+        return;
+      }
+      const savedProviderOrderId = sanitizeText(order.providerOrderId, 128);
+      if (!savedProviderOrderId || txnid !== savedProviderOrderId) {
+        res.status(400).json({ error: 'Easebuzz transaction ID does not match the saved provider order.' });
+        return;
+      }
+      const easepayid = sanitizeText(body.easepayid, 128);
+      if (!easepayid) {
+        res.status(400).json({ error: 'Easebuzz callback has no genuine easepayid.' });
+        return;
+      }
+      const credentialVersionId = String(
+        order.credentialVersionId || order.credentialVersion || ''
+      );
+      const historical = await getCredentialsForOrder(
+        'easebuzz',
+        credentialVersionId || undefined
+      );
+      if (credentialVersionId && !historical) {
+        res.status(409).json({ error: 'Easebuzz historical credentials are unavailable.' });
+        return;
+      }
+      const runtimeGateways = await getRuntimePaymentGateways();
+      const gateway = historical || (!credentialVersionId ? runtimeGateways.easebuzz : null);
+      if (!gateway || !isGatewayConfigured(gateway)) {
+        res.status(503).json({ error: 'Easebuzz credentials are not configured.' });
+        return;
+      }
+      const status = sanitizeText(body.status, 40);
+      const email = sanitizeText(body.email, 160);
+      const firstname = sanitizeText(body.firstname, 80);
+      const productinfo = sanitizeText(body.productinfo, 80);
+      const amount = sanitizeText(body.amount, 40);
+      const suppliedHash = sanitizeText(body.hash, 256);
+      const expectedHash = crypto
+        .createHash('sha512')
+        .update(
+          `${gateway.secretKey}|${status}|||||||||||${email}|${firstname}|${productinfo}|${amount}|${txnid}|${gateway.primaryId}`
+        )
+        .digest('hex');
+      if (!timingSafeEqualHex(expectedHash, suppliedHash) || status.toLowerCase() !== 'success') {
+        res.status(400).json({ error: 'Invalid Easebuzz callback signature or unsuccessful status.' });
+        return;
+      }
+      if (Number(amount) !== Number(order.totalAmount || 0) || Number(amount) <= 0) {
+        res.status(400).json({ error: 'Easebuzz payment amount mismatch.' });
+        return;
+      }
+      const result = await fulfillPaidOrder({
+        order,
+        orderId: txnid,
+        provider: 'easebuzz',
+        providerOrderId: savedProviderOrderId,
+        providerPaymentId: easepayid,
+        mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
+        allowPhysicalProvisioning: true,
+      });
+      res.json({ received: true, orderId: txnid, alreadyPaid: result.alreadyPaid });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Easebuzz callback processing failed',
+      });
+    }
+  });
+
   // Cashfree Webhook Handler with HMAC Signature Verification
   router.post('/webhooks/cashfree', async (req: RawBodyRequest, res: Response) => {
-    const runtimeGateways = await getRuntimePaymentGateways();
-    const secret =
-      runtimeGateways.cashfree.webhookSecret ||
-      runtimeGateways.cashfree.secretKey ||
-      process.env.CASHFREE_WEBHOOK_SECRET ||
-      '';
     const timestamp = String(req.headers['x-webhook-timestamp'] || '');
     const signature = String(req.headers['x-webhook-signature'] || '');
-
-    if (!secret || !timestamp || !signature) {
+    if (!timestamp || !signature) {
       res.status(400).json({ error: 'Cashfree webhook secret or signature headers missing.' });
-      return;
-    }
-
-    const rawBody = (req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8')).toString(
-      'utf8'
-    );
-    const expectedBase64 = crypto
-      .createHmac('sha256', secret)
-      .update(`${timestamp}${rawBody}`)
-      .digest('base64');
-
-    const aBuf = Buffer.from(expectedBase64, 'utf8');
-    const bBuf = Buffer.from(signature.trim(), 'utf8');
-    if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
-      res.status(400).json({ error: 'Invalid Cashfree webhook signature.' });
       return;
     }
 
@@ -3928,15 +4696,83 @@ export function createApiRouter() {
       const carpingOrderId = sanitizeText(cfOrder.order_id, 128);
       const cfPayId = sanitizeText(cfPayment.cf_payment_id, 128);
       const paymentStatus = String(cfPayment.payment_status || '');
+      if (!carpingOrderId) {
+        res.status(400).json({ error: 'Cashfree webhook has no linked CarPing order.' });
+        return;
+      }
+      if (!cfPayId) {
+        res.status(400).json({ error: 'Cashfree webhook has no cf_payment_id.' });
+        return;
+      }
+      const orderForSecret = await getDocByPath(`orders/${carpingOrderId}`);
+      if (!orderForSecret) {
+        res.json({ received: true, ignored: true, reason: 'order_not_found' });
+        return;
+      }
+      if (String(orderForSecret.paymentGatewayId || orderForSecret.selectedGateway || '') !== 'cashfree') {
+        res.status(400).json({ error: 'Webhook provider does not match the order payment gateway.' });
+        return;
+      }
+      const savedProviderOrderId = sanitizeText(orderForSecret.providerOrderId, 128);
+      if (!savedProviderOrderId || carpingOrderId !== savedProviderOrderId) {
+        res.status(400).json({ error: 'Cashfree webhook order ID does not match the saved provider order.' });
+        return;
+      }
+      const credentialVersionId = String(
+        orderForSecret.credentialVersionId || orderForSecret.credentialVersion || ''
+      );
+      const historical = await getCredentialsForOrder(
+        'cashfree',
+        credentialVersionId || undefined
+      );
+      if (credentialVersionId && !historical) {
+        res.status(409).json({ error: 'Cashfree historical webhook credentials are unavailable.' });
+        return;
+      }
+      const runtimeGateways = await getRuntimePaymentGateways();
+      const secret =
+        historical
+          ? (historical.webhookSecret || historical.secretKey)
+          : (!credentialVersionId
+              ? (
+                  runtimeGateways.cashfree.webhookSecret ||
+                  runtimeGateways.cashfree.secretKey ||
+                  process.env.CASHFREE_WEBHOOK_SECRET ||
+                  ''
+                )
+              : '');
+      if (!secret) {
+        res.status(400).json({ error: 'Cashfree webhook secret is unavailable.' });
+        return;
+      }
+      const rawBody = (req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8')).toString('utf8');
+      const expectedBase64 = crypto
+        .createHmac('sha256', secret)
+        .update(`${timestamp}${rawBody}`)
+        .digest('base64');
+      const aBuf = Buffer.from(expectedBase64, 'utf8');
+      const bBuf = Buffer.from(signature.trim(), 'utf8');
+      if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+        res.status(400).json({ error: 'Invalid Cashfree webhook signature.' });
+        return;
+      }
 
       if (paymentStatus === 'SUCCESS' && carpingOrderId) {
-        const order = await getDocByPath(`orders/${carpingOrderId}`);
-        if (!order) {
-          res.json({ received: true, ignored: true, reason: 'order_not_found' });
+        const order = orderForSecret;
+        if (String(cfPayment.payment_currency || '') !== 'INR') {
+          res.status(400).json({ error: 'Cashfree payment currency mismatch.' });
           return;
         }
-        const paidAmt = Number(cfPayment.payment_amount || cfOrder.order_amount || 0);
-        if (paidAmt < Number(order.totalAmount || 0)) {
+        if (String(cfOrder.order_currency || 'INR') !== 'INR') {
+          res.status(400).json({ error: 'Cashfree order currency mismatch.' });
+          return;
+        }
+        const paidAmt = Number(cfPayment.payment_amount);
+        if (!Number.isFinite(paidAmt) || paidAmt <= 0) {
+          res.status(400).json({ error: 'Cashfree webhook has no valid payment amount.' });
+          return;
+        }
+        if (paidAmt !== Number(order.totalAmount || 0)) {
           res.status(400).json({ error: 'Cashfree payment amount mismatch.' });
           return;
         }
@@ -3944,9 +4780,9 @@ export function createApiRouter() {
           order,
           orderId: carpingOrderId,
           provider: 'cashfree',
-          providerOrderId: carpingOrderId,
-          providerPaymentId: cfPayId || carpingOrderId,
-          mode: runtimeGateways.cashfree.mode === 'live' ? 'production' : 'test',
+          providerOrderId: savedProviderOrderId,
+          providerPaymentId: cfPayId,
+          mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
           allowPhysicalProvisioning: true,
         });
         res.json({ received: true, orderId: carpingOrderId, alreadyPaid: result.alreadyPaid });
