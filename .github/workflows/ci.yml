@@ -32,6 +32,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run PIN security tests
+        run: npm test
+
       - name: Run TypeScript check
         run: npm run lint
 
