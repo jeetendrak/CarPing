@@ -1485,6 +1485,12 @@ export function createApiRouter() {
       });
       return;
     }
+    if (!getAdminDb()) {
+      res.status(503).json({
+        error: 'Secure physical sticker activation requires the CarPing API with Firebase Admin SDK configured.',
+      });
+      return;
+    }
 
     const tagOrTokenInput = sanitizeText(req.body?.tagInput, 160);
     const pinInput = sanitizeText(req.body?.activationPin, 40);
@@ -2181,6 +2187,10 @@ export function createApiRouter() {
     async (req: AuthedRequest, res: Response) => {
       const user = req.user!;
       const idToken = req.idToken!;
+      if (!getAdminDb()) {
+        res.status(503).json({ error: 'Physical sticker inventory and peppered PIN generation require Firebase Admin SDK.' });
+        return;
+      }
       const count = Math.min(Math.max(Number(req.body?.count || 1), 1), 50);
       const tagType = ['physical_car', 'physical_bike', 'society', 'fleet'].includes(
         String(req.body?.tagType)
@@ -3480,6 +3490,10 @@ export function createApiRouter() {
     const idToken = req.idToken!;
     if (!user.emailVerified) {
       res.status(403).json({ error: 'Please verify your email before placing an order.' });
+      return;
+    }
+    if (!getAdminDb()) {
+      res.status(503).json({ error: 'Secure checkout requires the CarPing API with Firebase Admin SDK configured.' });
       return;
     }
 

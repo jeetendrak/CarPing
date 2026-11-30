@@ -100,23 +100,34 @@ export type GatewayPaymentResult =
 
 export function normalizeGatewayVerificationResponse(params: {
   httpOk: boolean;
+  expectedOrderId: string;
+  invoiceNumber?: string;
+  totalAmount?: number;
   data: {
     success?: boolean;
     pendingReconciliation?: boolean;
     orderId?: string;
+    paymentId?: string;
+    provider?: string;
+    provisionedTags?: VerifiedPaymentResult['provisionedTags'];
     error?: string;
   };
 }): GatewayPaymentResult {
-  if (
-    params.httpOk &&
-    (params.data.success === false ||
-      params.data.pendingReconciliation === true)
-  ) {
+  if (!params.httpOk) {
+    throw new Error(params.data.error || 'Payment verification failed.');
+  }
+
+  const expectedOrderId = String(params.expectedOrderId || '').trim();
+  if (!expectedOrderId || params.data.orderId !== expectedOrderId) {
+    throw new Error('Payment verification response order ID does not match the requested order.');
+  }
+
+  if (params.data.pendingReconciliation === true) {
     return {
       type: 'pending_reconciliation',
       result: {
         pendingReconciliation: true,
-        orderId: params.data.orderId || '',
+        orderId: expectedOrderId,
         provider: 'google_upi',
         message:
           params.data.error ||
@@ -124,10 +135,22 @@ export function normalizeGatewayVerificationResponse(params: {
       },
     };
   }
-  if (!params.httpOk) {
-    throw new Error(params.data.error || 'Payment verification failed.');
+
+  if (params.data.success !== true) {
+    throw new Error(params.data.error || 'Missing successful payment verification result.');
   }
-  throw new Error('Missing successful payment verification result.');
+
+  return {
+    type: 'paid',
+    result: {
+      orderId: expectedOrderId,
+      invoiceNumber: params.invoiceNumber || expectedOrderId,
+      totalAmount: params.totalAmount || 0,
+      provider: params.data.provider || 'verified',
+      paymentId: params.data.paymentId,
+      provisionedTags: params.data.provisionedTags || [],
+    },
+  };
 }
 
 let razorpaySdkPromise: Promise<boolean> | null = null;
@@ -279,27 +302,13 @@ export async function verifyGatewayPayment(params: {
     throw err;
   }
 
-  if (!verifyRes.ok) {
-    throw new Error(verifyData.error || 'Payment verification failed.');
-  }
-  if (verifyData.success === false || verifyData.pendingReconciliation === true) {
-    return normalizeGatewayVerificationResponse({
-      httpOk: verifyRes.ok,
-      data: verifyData,
-    });
-  }
-
-  return {
-    type: 'paid',
-    result: {
-      orderId: verifyData.orderId || String(params.payload.orderId || ''),
-      invoiceNumber: params.invoiceNumber || String(params.payload.orderId || ''),
-      totalAmount: params.totalAmount || 0,
-      provider: verifyData.provider || String(params.payload.mode || 'verified'),
-      paymentId: verifyData.paymentId,
-      provisionedTags: verifyData.provisionedTags || [],
-    },
-  };
+  return normalizeGatewayVerificationResponse({
+    httpOk: verifyRes.ok,
+    expectedOrderId: String(params.payload.orderId || ''),
+    invoiceNumber: params.invoiceNumber,
+    totalAmount: params.totalAmount,
+    data: verifyData,
+  });
 }
 
 export async function runRazorpaySdkModal(params: {

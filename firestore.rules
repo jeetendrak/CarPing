@@ -181,11 +181,93 @@ service cloud.firestore {
         d.createdAt is timestamp && d.updatedAt is timestamp;
     }
 
-    function hasPaidOrderAfter(orderId, uid) {
+    // Read each after-state document once, then validate the retrieved map.
+    // This keeps repeated getAfter() expressions out of the route authorization paths.
+    function isPaidOrderData(d, ownerUid) {
+      return d.userId == ownerUid && d.paymentStatus == 'paid';
+    }
+
+    function hasPaidOrderAfter(orderId, ownerUid) {
       return orderId is string && orderId.size() >= 1 &&
         existsAfter(/databases/$(database)/documents/orders/$(orderId)) &&
-        getAfter(/databases/$(database)/documents/orders/$(orderId)).data.userId == uid &&
-        getAfter(/databases/$(database)/documents/orders/$(orderId)).data.paymentStatus == 'paid';
+        isPaidOrderData(
+          getAfter(/databases/$(database)/documents/orders/$(orderId)).data,
+          ownerUid
+        );
+    }
+
+    function isUsedActivationCredentialData(d, ownerUid) {
+      return d.status == 'used' && d.usedBy == ownerUid;
+    }
+
+    function hasUsedActivationCredentialAfter(tagId, ownerUid) {
+      return existsAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)) &&
+        isUsedActivationCredentialData(
+          getAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)).data,
+          ownerUid
+        );
+    }
+
+    function isSafeActiveTagData(tagId, ownerUid, tag) {
+      return tag.tagId == tagId &&
+        tag.ownerId == ownerUid &&
+        tag.status == 'active' &&
+        (
+          (
+            tag.tagType == 'digital' &&
+            'orderId' in tag &&
+            hasPaidOrderAfter(tag.orderId, ownerUid)
+          ) ||
+          (
+            tag.tagType != 'digital' &&
+            hasUsedActivationCredentialAfter(tagId, ownerUid)
+          )
+        );
+    }
+
+    function isSafeActiveTagUpdateAfter(tagId, ownerUid) {
+      return tagId is string && ownerUid is string &&
+        existsAfter(/databases/$(database)/documents/qrTags/$(tagId)) &&
+        isSafeActiveTagData(
+          tagId,
+          ownerUid,
+          getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data
+        );
+    }
+
+    function isQrTagRouteDataConsistent(tagId, ownerUid, expectedStatus, tag) {
+      return tag.tagId == tagId &&
+        tag.ownerId == ownerUid &&
+        tag.status == expectedStatus &&
+        (expectedStatus != 'active' || isSafeActiveTagData(tagId, ownerUid, tag));
+    }
+
+    function isPublicTagIndexRouteDataConsistent(tagId, ownerUid, expectedStatus, expectedTokenHash, tag) {
+      return isQrTagRouteDataConsistent(tagId, ownerUid, expectedStatus, tag) &&
+        tag.publicTokenHash == expectedTokenHash;
+    }
+
+    function isQrTagRouteConsistentAfter(tagId, ownerUid, expectedStatus, expectedTokenHash) {
+      return tagId is string && ownerUid is string && expectedTokenHash is string &&
+        existsAfter(/databases/$(database)/documents/qrTags/$(tagId)) &&
+        isPublicTagIndexRouteDataConsistent(
+          tagId,
+          ownerUid,
+          expectedStatus,
+          expectedTokenHash,
+          getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data
+        );
+    }
+
+    function isQrTagRoutingConsistentAfter(tagId, ownerUid, expectedStatus) {
+      return tagId is string && ownerUid is string &&
+        existsAfter(/databases/$(database)/documents/qrTags/$(tagId)) &&
+        isQrTagRouteDataConsistent(
+          tagId,
+          ownerUid,
+          expectedStatus,
+          getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data
+        );
     }
 
     function isValidQrTag(d) {
@@ -343,7 +425,7 @@ service cloud.firestore {
 
     function isValidOrder(d) {
       return d.keys().hasAll(['orderId', 'userId', 'items', 'totalAmount', 'currency', 'paymentStatus', 'fulfilmentStatus', 'createdAt', 'updatedAt']) &&
-        d.keys().hasOnly(['orderId', 'userId', 'organizationId', 'items', 'subtotal', 'shippingFee', 'discountAmount', 'totalAmount', 'currency', 'selectedGateway', 'paymentStatus', 'fulfilmentStatus', 'shippingDetails', 'invoiceNumber', 'createdAt', 'updatedAt']) &&
+        d.keys().hasOnly(['orderId', 'userId', 'organizationId', 'items', 'subtotal', 'shippingFee', 'discountAmount', 'totalAmount', 'currency', 'selectedGateway', 'paymentGatewayId', 'paymentGatewayMode', 'providerOrderId', 'providerSessionId', 'credentialVersionId', 'credentialVersion', 'verifiedProvider', 'verifiedProviderOrderId', 'verifiedProviderPaymentId', 'verifiedPaymentMode', 'paymentStatus', 'fulfilmentStatus', 'shippingDetails', 'invoiceNumber', 'createdAt', 'updatedAt']) &&
         isValidId(d.orderId) &&
         isValidId(d.userId) &&
         (!('organizationId' in d) || (d.organizationId is string && d.organizationId.size() <= 128)) &&
@@ -354,6 +436,16 @@ service cloud.firestore {
         d.totalAmount is number && d.totalAmount >= 0 &&
         d.currency == 'INR' &&
         (!('selectedGateway' in d) || d.selectedGateway in ['razorpay', 'cashfree', 'easebuzz', 'google_upi', 'dev_test']) &&
+        (!('paymentGatewayId' in d) || d.paymentGatewayId in ['razorpay', 'cashfree', 'easebuzz', 'google_upi', 'dev_test']) &&
+        (!('paymentGatewayMode' in d) || d.paymentGatewayMode in ['sandbox', 'live']) &&
+        (!('providerOrderId' in d) || (d.providerOrderId is string && d.providerOrderId.size() <= 128)) &&
+        (!('providerSessionId' in d) || d.providerSessionId == null || (d.providerSessionId is string && d.providerSessionId.size() <= 4096)) &&
+        (!('credentialVersionId' in d) || (d.credentialVersionId is string && d.credentialVersionId.size() <= 128)) &&
+        (!('credentialVersion' in d) || (d.credentialVersion is string && d.credentialVersion.size() <= 128)) &&
+        (!('verifiedProvider' in d) || d.verifiedProvider in ['razorpay', 'cashfree', 'easebuzz', 'google_upi', 'dev_test']) &&
+        (!('verifiedProviderOrderId' in d) || (d.verifiedProviderOrderId is string && d.verifiedProviderOrderId.size() <= 128)) &&
+        (!('verifiedProviderPaymentId' in d) || (d.verifiedProviderPaymentId is string && d.verifiedProviderPaymentId.size() <= 128)) &&
+        (!('verifiedPaymentMode' in d) || d.verifiedPaymentMode in ['production', 'test']) &&
         d.paymentStatus in ['pending', 'paid', 'failed', 'refunded'] &&
         d.fulfilmentStatus in ['pending', 'processing', 'ready', 'shipped', 'delivered', 'cancelled'] &&
         (!('shippingDetails' in d) || d.shippingDetails is map) &&
@@ -633,70 +725,89 @@ service cloud.firestore {
         isAdmin() ||
         (existing().organizationId is string && isOrgMember(existing().organizationId))
       );
-      allow create: if isValidId(tagId) && isVerifiedEmail() && isValidQrTag(incoming()) && (
-        isAdmin() ||
+      // Browser clients may create only unpaid, unlinked QR records. Paid-order
+      // linkage and paid-state changes are provisioned exclusively by the backend.
+      allow create: if isValidId(tagId) &&
+        isVerifiedEmail() &&
+        isValidQrTag(incoming()) &&
+        incoming().tagId == tagId &&
+        !incoming().keys().hasAny(['orderId']) &&
+        (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending') &&
+        incoming().status != 'active' &&
         (
-          incoming().tagType == 'digital' &&
-          incoming().ownerId == request.auth.uid &&
+          isAdmin() ||
           (
-            (incoming().status in ['temporarily_disabled', 'pending_activation', 'reserved'] && (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending' || (incoming().paymentStatus == 'paid' && hasPaidOrderAfter(incoming().orderId, request.auth.uid)))) ||
-            (incoming().status == 'active' && incoming().paymentStatus == 'paid' && ('vehicleId' in incoming()) && incoming().vehicleId is string && incoming().vehicleId.size() > 0 && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
-          )
-        ) ||
-        isOrgAdmin(incoming().organizationId)
-      ) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(tagId) && isValidQrTag(incoming()) && (
-        isAdmin() || (
-          isVerifiedEmail() &&
-          existing().ownerId == request.auth.uid &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().tagType == existing().tagType &&
+            incoming().tagType == 'digital' &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().status in ['temporarily_disabled', 'pending_activation', 'reserved']
+          ) ||
+          isOrgAdmin(incoming().organizationId)
+        ) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Payment status and order linkage are immutable from every browser role.
+      // An active Digital QR must have a paid order owned by the tag owner;
+      // an active physical QR must have a consumed PIN owned by the tag owner.
+      allow update: if isValidId(tagId) &&
+        existing().tagId == tagId &&
+        incoming().tagId == tagId &&
+        isValidQrTag(incoming()) &&
+        !incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus', 'orderId']) &&
+        (
+          incoming().status != 'active' ||
+          isSafeActiveTagUpdateAfter(tagId, incoming().ownerId)
+        ) &&
+        (
           (
-            existing().status != 'revoked' ||
-            incoming().status in ['temporarily_disabled', 'pending_activation', 'active']
-          ) &&
-          incoming().publicTokenHash == existing().publicTokenHash &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'organizationId', 'status', 'ownerId', 'activatedAt', 'orderId', 'paymentStatus', 'updatedAt']) &&
+            isAdmin() &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'organizationId', 'status', 'updatedAt'])
+          ) ||
           (
-            !('paymentStatus' in incoming().diff(existing()).affectedKeys()) ||
-            (incoming().paymentStatus == 'paid' && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
-          ) &&
-          (
-            existing().tagType != 'digital' ||
-            incoming().status != 'active' ||
+            isVerifiedEmail() &&
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().tagType == existing().tagType &&
             (
-              ('vehicleId' in incoming()) && incoming().vehicleId is string && incoming().vehicleId.size() > 0 &&
+              existing().status != 'revoked' ||
+              incoming().status in ['temporarily_disabled', 'pending_activation', 'active']
+            ) &&
+            incoming().publicTokenHash == existing().publicTokenHash &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'organizationId', 'status', 'activatedAt', 'updatedAt']) &&
+            (
+              existing().tagType != 'digital' ||
+              incoming().status != 'active' ||
+              ('vehicleId' in incoming() && incoming().vehicleId is string && incoming().vehicleId.size() > 0)
+            ) &&
+            (
+              existing().status != 'revoked' ||
+              existing().tagType == 'digital' ||
+              incoming().status != 'active' ||
               (
-                existing().paymentStatus == 'paid' ||
-                (incoming().paymentStatus == 'paid' && hasPaidOrderAfter(incoming().orderId, request.auth.uid)) ||
-                ('orderId' in existing() && existing().orderId is string && existing().orderId.size() > 0 && hasPaidOrderAfter(existing().orderId, request.auth.uid))
+                'vehicleId' in incoming() && incoming().vehicleId is string && incoming().vehicleId.size() > 0 &&
+                (('activatedAt' in existing()) || ('activatedAt' in incoming()))
               )
             )
-          ) &&
+          ) ||
           (
-            existing().status != 'revoked' ||
-            existing().tagType == 'digital' ||
-            incoming().status != 'active' ||
-            (
-              ('vehicleId' in incoming()) && incoming().vehicleId is string && incoming().vehicleId.size() > 0 &&
-              (('activatedAt' in existing()) || ('activatedAt' in incoming()))
-            )
+            // First-time physical activation may claim an unassigned inventory
+            // tag, but cannot take over a tag already owned by another user.
+            isVerifiedEmail() &&
+            existing().tagType != 'digital' &&
+            existing().status == 'pending_activation' &&
+            incoming().status == 'active' &&
+            (!('ownerId' in existing()) || existing().ownerId == request.auth.uid) &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().tagType == existing().tagType &&
+            incoming().publicTokenHash == existing().publicTokenHash &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'vehicleId', 'organizationId', 'status', 'activatedAt', 'updatedAt'])
           )
-        ) || (
-          isVerifiedEmail() &&
-          existing().status == 'pending_activation' &&
-          incoming().status == 'active' &&
-          incoming().ownerId == request.auth.uid &&
-          incoming().publicTokenHash == existing().publicTokenHash &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          exists(/databases/$(database)/documents/tagActivationCredentials/$(tagId)) &&
-          getAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)).data.status == 'used' &&
-          getAfter(/databases/$(database)/documents/tagActivationCredentials/$(tagId)).data.usedBy == request.auth.uid
-        )
-      );
+        );
       allow delete: if isValidId(tagId) && (
         isAdmin() ||
         (isVerifiedEmail() && existing().ownerId == request.auth.uid && existing().status == 'revoked')
@@ -707,8 +818,32 @@ service cloud.firestore {
       // Unauthenticated get allowed ONLY by exact 256-bit SHA-256 token hash. Listing strictly forbidden.
       allow get: if isValidId(publicTokenHash);
       allow list: if false;
-      allow create: if isValidId(publicTokenHash) && isVerifiedEmail() && isValidPublicTagIndex(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(publicTokenHash) && isVerifiedEmail() && isValidPublicTagIndex(incoming()) && incoming().updatedAt == request.time;
+      // Public routes can only represent a QR tag owned by this user. An active
+      // Digital QR route must point to a tag whose paid entitlement is verified.
+      allow create: if isValidId(publicTokenHash) &&
+        isVerifiedEmail() &&
+        isValidPublicTagIndex(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().publicTokenHash == publicTokenHash &&
+        isQrTagRouteConsistentAfter(
+          incoming().tagId,
+          request.auth.uid,
+          incoming().status,
+          publicTokenHash
+        );
+      allow update: if isValidId(publicTokenHash) &&
+        isVerifiedEmail() &&
+        isValidPublicTagIndex(incoming()) &&
+        incoming().updatedAt == request.time &&
+        existing().tagId == incoming().tagId &&
+        existing().publicTokenHash == publicTokenHash &&
+        incoming().publicTokenHash == publicTokenHash &&
+        isQrTagRouteConsistentAfter(
+          incoming().tagId,
+          request.auth.uid,
+          incoming().status,
+          publicTokenHash
+        );
       allow delete: if isValidId(publicTokenHash) && (
         isAdmin() || (
           isVerifiedEmail() &&
@@ -723,10 +858,23 @@ service cloud.firestore {
       // Opaque ID routing only (no PII). Never listable.
       allow get: if isValidId(tagId);
       allow list: if false;
-      allow create, update: if isValidId(tagId) && isVerifiedEmail() &&
+      allow create: if isValidId(tagId) &&
+        isVerifiedEmail() &&
         incoming().keys().hasAll(['tagId', 'ownerId', 'status', 'updatedAt']) &&
         incoming().keys().hasOnly(['tagId', 'ownerId', 'vehicleId', 'organizationId', 'status', 'updatedAt']) &&
-        isValidId(incoming().tagId) && isValidId(incoming().ownerId) &&
+        incoming().tagId == tagId &&
+        incoming().ownerId == request.auth.uid &&
+        isQrTagRoutingConsistentAfter(tagId, request.auth.uid, incoming().status) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(tagId) &&
+        isVerifiedEmail() &&
+        existing().ownerId == request.auth.uid &&
+        existing().tagId == tagId &&
+        incoming().tagId == tagId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().keys().hasAll(['tagId', 'ownerId', 'status', 'updatedAt']) &&
+        incoming().keys().hasOnly(['tagId', 'ownerId', 'vehicleId', 'organizationId', 'status', 'updatedAt']) &&
+        isQrTagRoutingConsistentAfter(tagId, request.auth.uid, incoming().status) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(tagId) && (
         isAdmin() ||
@@ -735,24 +883,13 @@ service cloud.firestore {
     }
 
     match /tagActivationCredentials/{tagId} {
-      // Never listable by non-admins; pin hashes are HMAC-peppered server-side and never plaintext.
-      allow get: if isValidId(tagId) && (isVerifiedEmail() || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(tagId) && isAdmin() && isValidActivationCred(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(tagId) && isValidActivationCred(incoming()) && (
-        isAdmin() || (
-          isVerifiedEmail() &&
-          existing().status == 'pending' &&
-          incoming().pinSalt == existing().pinSalt &&
-          incoming().activationPinHash == existing().activationPinHash &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time && (
-            (incoming().status == 'used' && incoming().usedBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedBy', 'usedAt', 'updatedAt'])) ||
-            (incoming().status == 'pending' && incoming().failedAttempts == existing().failedAttempts + 1 && incoming().diff(existing()).affectedKeys().hasOnly(['failedAttempts', 'lockedUntil', 'updatedAt']))
-          )
-        )
-      );
-      allow delete: if isAdmin();
+      // PIN hashes are never exposed through client SDK reads.
+      allow get, list: if false;
+      // PIN credentials are created only by the trusted API.
+      allow create: if false;
+      // PIN validation and attempt counting are server-authoritative. A browser
+      // client cannot mark a credential used or manipulate its lockout counter.
+      allow update, delete: if false;
     }
 
     match /tagInventory/{inventoryId} {
@@ -889,40 +1026,36 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(orderId) && isVerifiedEmail() && isValidOrder(incoming()) &&
-        incoming().userId == request.auth.uid &&
-        incoming().paymentStatus == 'pending' &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(orderId) && isValidOrder(incoming()) && incoming().updatedAt == request.time && (
-        isAdmin() || (
-          isVerifiedEmail() &&
-          existing().userId == request.auth.uid &&
-          existing().paymentStatus == 'pending' &&
-          incoming().paymentStatus == 'paid' &&
-          incoming().totalAmount == existing().totalAmount &&
-          incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'fulfilmentStatus', 'updatedAt'])
-        )
-      );
-      allow delete: if isAdmin();
+      // Orders are created only by the trusted checkout API using Firebase Admin SDK.
+      allow create: if false;
+      // Payment state, provider selection and price fields are immutable through
+      // client SDK writes. Admins may edit shipping details; fulfilment can advance
+      // only after the order has been paid by the trusted backend.
+      allow update: if isValidId(orderId) &&
+        isValidOrder(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        !incoming().diff(existing()).affectedKeys().hasAny([
+          'paymentStatus', 'selectedGateway', 'paymentGatewayId', 'paymentGatewayMode',
+          'providerOrderId', 'providerSessionId', 'credentialVersionId', 'credentialVersion',
+          'verifiedProvider', 'verifiedProviderOrderId', 'verifiedProviderPaymentId', 'verifiedPaymentMode',
+          'totalAmount', 'currency', 'items', 'subtotal', 'shippingFee', 'discountAmount',
+          'invoiceNumber', 'orderId', 'userId', 'createdAt'
+        ]) &&
+        (
+          incoming().fulfilmentStatus == existing().fulfilmentStatus ||
+          existing().paymentStatus == 'paid'
+        );
+      // Order history and payment references are retained; browser deletes are forbidden.
+      allow delete: if false;
+
     }
 
     match /payments/{paymentId} {
       allow get: if isValidId(paymentId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(paymentId) && isValidPayment(incoming()) && (
-        isAdmin() || (
-          isVerifiedEmail() &&
-          incoming().userId == request.auth.uid &&
-          incoming().createdAt == request.time && (
-            (incoming().provider == 'dev_test' && incoming().mode == 'test') ||
-            (incoming().provider in ['razorpay', 'cashfree', 'easebuzz', 'google_upi'] && hasPaidOrderAfter(incoming().orderId, request.auth.uid))
-          )
-        )
-      );
-      allow update: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming());
-      allow delete: if isAdmin();
+      // Payment ledger records are written only by the trusted backend.
+      allow create, update, delete: if false;
     }
 
     match /supportTickets/{ticketId} {
@@ -942,7 +1075,9 @@ service cloud.firestore {
     match /applicationSettings/{settingsId} {
       allow get: if settingsId in ['public_catalog', 'feature_flags', 'payment_gateways'] || isAdmin();
       allow list: if isAdmin();
-      allow create, update, delete: if isAdmin();
+      // Gateway selection is changed only through the authenticated Super Admin API.
+      // No browser client, including Super Admin sessions, may edit this document.
+      allow create, update, delete: if settingsId != 'payment_gateways' && isAdmin();
     }
 
     match /serverSecrets/{secretId} {
