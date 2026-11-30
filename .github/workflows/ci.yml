@@ -32,8 +32,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run PIN security tests
+      - name: Run unit and security tests
         run: npm test
+
+      - name: Set up Java 21 for Firestore emulator
+        uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.5.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Run Firestore emulator HTTP integration tests
+        run: npx --yes firebase-tools@15.37.0 emulators:exec --only firestore --project demo-carping-phase2 --config firebase.emulator.json "npm run test:firestore:integration"
 
       - name: Run TypeScript check
         run: npm run lint

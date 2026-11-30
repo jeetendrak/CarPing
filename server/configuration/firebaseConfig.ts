@@ -31,6 +31,24 @@ if (parsedConfig.firestoreDatabaseId !== SINGLE_FIRESTORE_DATABASE_ID) {
   parsedConfig.firestoreDatabaseId = SINGLE_FIRESTORE_DATABASE_ID;
 }
 
+const firestoreEmulatorHost = process.env.FIRESTORE_EMULATOR_HOST || '';
+const isIsolatedFirestoreEmulatorTest =
+  process.env.NODE_ENV === 'test' && Boolean(firestoreEmulatorHost);
+
+if (isIsolatedFirestoreEmulatorTest) {
+  const bracketedHost = firestoreEmulatorHost.match(/^\[([^\]]+)\](?::\d+)?$/);
+  const emulatorHost = bracketedHost?.[1] ?? firestoreEmulatorHost.replace(/:\d+$/, '');
+  const emulatorProjectId =
+    process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || '';
+  if (!['127.0.0.1', 'localhost', '::1'].includes(emulatorHost)) {
+    throw new Error('CarPing Firestore integration tests may connect only to a local emulator host.');
+  }
+  if (!emulatorProjectId.startsWith('demo-')) {
+    throw new Error('CarPing Firestore integration tests require an isolated demo-* project ID.');
+  }
+  parsedConfig.projectId = emulatorProjectId;
+}
+
 export const firebaseConfig: FirebaseAppletConfig = parsedConfig;
 
 let adminApp: App | null = null;
@@ -40,7 +58,22 @@ let adminProjectMatch = true;
 let serviceAccountProjectId: string | null = null;
 let adminInitError: string | null = null;
 
-if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
+if (isIsolatedFirestoreEmulatorTest) {
+  // Test-only Admin SDK connection. The local-host and demo-project checks above
+  // prevent integration tests from reaching the production Firebase project.
+  const emulatorAppName = 'carping-firestore-emulator-test';
+  const emulatorProjectId = firebaseConfig.projectId;
+
+  adminApp = getApps().find((app) => app.name === emulatorAppName)
+    ?? initializeApp({ projectId: emulatorProjectId }, emulatorAppName);
+
+  if (adminApp.options.projectId !== emulatorProjectId) {
+    throw new Error('Firestore emulator Admin app project ID mismatch.');
+  }
+
+  adminDb = getAdminFirestore(adminApp, SINGLE_FIRESTORE_DATABASE_ID);
+  adminAuth = getAuth(adminApp);
+} else if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
   try {
     const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);
     if (typeof serviceAccount.private_key === 'string') {
