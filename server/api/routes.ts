@@ -25,14 +25,17 @@ import {
 } from '../repositories/firestoreBridge.ts';
 import {
   checkRateLimit,
+  createActivationPinCredentialHash,
   generateActivationPin,
   generateId,
   generateSecureToken,
-  hashActivationPin,
+  hasActivationPinAttemptsRemaining,
+  isActivationCredentialPending,
   normalizePin,
   sanitizeText,
   sha256Hex,
   verifyActivationPinHash,
+  ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
 import {
   EmailNotificationProvider,
@@ -1507,7 +1510,7 @@ export function createApiRouter() {
         });
         return;
       }
-      if (cred.status !== 'pending') {
+      if (!isActivationCredentialPending(cred.status)) {
         res.status(400).json({
           error: `Activation PIN is ${cred.status} and cannot be reused.`,
         });
@@ -1515,7 +1518,7 @@ export function createApiRouter() {
       }
 
       const attempts = Number(cred.failedAttempts || 0);
-      if (attempts >= 5) {
+      if (!hasActivationPinAttemptsRemaining(attempts)) {
         res.status(423).json({
           error:
             'This sticker has been locked due to repeated invalid PIN attempts. Please request a replacement activation credential.',
@@ -1529,10 +1532,20 @@ export function createApiRouter() {
         return;
       }
 
+      const pinHashVersion =
+        cred.pinHashVersion === undefined ? 1 : cred.pinHashVersion;
+      if (pinHashVersion !== 1 && pinHashVersion !== 2) {
+        res.status(500).json({
+          error: 'Activation credential has an unsupported PIN hash version.',
+        });
+        return;
+      }
+
       const pinMatches = verifyActivationPinHash(
         normalized,
         String(cred.pinSalt),
-        String(cred.activationPinHash)
+        String(cred.activationPinHash),
+        pinHashVersion
       );
 
       if (!pinMatches) {
@@ -1640,6 +1653,12 @@ export function createApiRouter() {
           'Your CarPing sticker is now active. Anyone scanning this sticker can contact you without seeing your mobile number.',
       });
     } catch (err) {
+      if (err instanceof ActivationPinPepperConfigurationError) {
+        res.status(503).json({
+          error: 'Activation PIN verification is unavailable due to server pepper configuration.',
+        });
+        return;
+      }
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Activation failed',
       });
@@ -2155,7 +2174,8 @@ export function createApiRouter() {
           const publicTokenHash = sha256Hex(publicToken);
           const { rawPin, formattedPin } = generateActivationPin();
           const pinSalt = generateSecureToken(12);
-          const activationPinHash = hashActivationPin(rawPin, pinSalt);
+          const { activationPinHash, pinHashVersion } =
+            createActivationPinCredentialHash(rawPin, pinSalt);
 
           writes.push(
             {
@@ -2193,6 +2213,7 @@ export function createApiRouter() {
                 ...(orderId ? { orderId } : {}),
                 pinSalt,
                 activationPinHash,
+                pinHashVersion,
                 status: 'pending',
                 failedAttempts: 0,
                 createdAt: SERVER_TIMESTAMP_SENTINEL,
@@ -3007,7 +3028,8 @@ export function createApiRouter() {
       } else if (allowPhysicalProvisioning) {
         const { rawPin, formattedPin } = generateActivationPin();
         const pinSalt = generateSecureToken(12);
-        const activationPinHash = hashActivationPin(rawPin, pinSalt);
+        const { activationPinHash, pinHashVersion } =
+          createActivationPinCredentialHash(rawPin, pinSalt);
         const invId = generateId('inv');
 
         writes.push(
@@ -3044,6 +3066,7 @@ export function createApiRouter() {
               orderId,
               pinSalt,
               activationPinHash,
+              pinHashVersion,
               status: 'pending',
               failedAttempts: 0,
               createdAt: SERVER_TIMESTAMP_SENTINEL,

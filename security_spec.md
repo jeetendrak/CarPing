@@ -3,7 +3,7 @@
 ## 1. Data Invariants
 1. **Zero Public PII Exposure**: `publicTagIndex/{publicTokenHash}` and `publicConversations/{visitorTokenHash}` MUST NEVER contain `ownerId`, phone numbers, email addresses, flat numbers, or vehicle registration plates.
 2. **List Blocking on Token Indexes**: `publicTagIndex`, `publicConversations`, and `tagActivationCredentials` MUST NEVER allow `list` queries by non-admins, preventing token/tag enumeration.
-3. **Single-Use Activation PIN Protection**: Raw activation PINs are NEVER stored in Firestore or QR codes. Only salted, server-peppered SHA-256 hashes exist in `tagActivationCredentials/{tagId}`. Once consumed (`status: "used"`), a credential can never revert to `"pending"`.
+3. **Single-Use Activation PIN Protection**: Raw activation PINs are NEVER stored in Firestore or QR codes. Only salted, server-peppered SHA-256 hashes exist in `tagActivationCredentials/{tagId}`. Version 1 uses the legacy fallback pepper and applies to credentials without `pinHashVersion`; version 2 uses the configured `CARPING_PIN_PEPPER` (at least 32 bytes). Once consumed (`status: "used"`), a credential can never revert to `"pending"`.
 4. **Privilege Escalation Prevention**: Users cannot assign themselves `role: "super_admin"` in `/users/{userId}` or write to `/admins/{userId}` unless they are already an admin or the verified bootstrap email.
 5. **Cross-Tenant & Household Isolation**: Vehicle owners can only access their own vehicles or vehicles shared with an active `householdMembers` record. Organization members can only read/write within their `organizationId`.
 6. **Temporal Integrity**: `createdAt` is validated against `request.time` on client writes and immutable on updates; `updatedAt` must match `request.time`.

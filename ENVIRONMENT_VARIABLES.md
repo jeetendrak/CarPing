@@ -6,6 +6,8 @@ This document inventories every environment variable and configuration value use
 
 > **Security Rule:** Never place private credentials (`FIREBASE_SERVICE_ACCOUNT_KEY`, `CARPING_PIN_PEPPER`, gateway secrets, SMTP URLs, or `GEMINI_API_KEY`) in any `VITE_*` variable. Vite bundles every `VITE_*` variable into client-side JavaScript inside `dist/`.
 
+During PIN-pepper rollout, unset `CARPING_PIN_PEPPER` preserves legacy version 1 verification and generation, with a production warning. Once configured, it must contain at least 32 bytes and new PIN credentials use version 2. Existing credentials without `pinHashVersion` remain version 1; they are not migrated.
+
 ---
 
 ## 1. Environment Variable Matrix

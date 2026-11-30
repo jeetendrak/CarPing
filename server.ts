@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApiRouter } from './server/api/routes.ts';
-import { isUsingDefaultPinPepper } from './server/services/securityService.ts';
+import {
+  isUsingDefaultPinPepper,
+  validateActivationPinPepperConfiguration,
+} from './server/services/securityService.ts';
 
 function normalizeOrigin(raw: string): string {
   try {
@@ -42,6 +45,7 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const allowedOrigins = buildAllowedOrigins(isProd);
 
+  validateActivationPinPepperConfiguration();
   if (isProd && isUsingDefaultPinPepper()) {
     console.warn(
       '[CarPing] Warning: CARPING_PIN_PEPPER is not set; using fallback pepper. Configure a 32+ byte CARPING_PIN_PEPPER secret in Render.'
