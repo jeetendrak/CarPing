@@ -1,10 +1,32 @@
 import crypto from 'node:crypto';
 
-const DEFAULT_DEV_PEPPER = 'carping-default-dev-pepper-change-in-production-32b';
-const PIN_PEPPER = process.env.CARPING_PIN_PEPPER || DEFAULT_DEV_PEPPER;
+export const LEGACY_ACTIVATION_PIN_PEPPER =
+  'carping-default-dev-pepper-change-in-production-32b';
+
+export type ActivationPinHashVersion = 1 | 2;
+
+export class ActivationPinPepperConfigurationError extends Error {
+  constructor() {
+    super('CARPING_PIN_PEPPER must be configured with a secret of at least 32 bytes.');
+    this.name = 'ActivationPinPepperConfigurationError';
+  }
+}
+
+function getConfiguredPinPepper(): string | undefined {
+  const pepper = process.env.CARPING_PIN_PEPPER;
+  if (!pepper) return undefined;
+  if (Buffer.byteLength(pepper, 'utf8') < 32) {
+    throw new ActivationPinPepperConfigurationError();
+  }
+  return pepper;
+}
+
+export function validateActivationPinPepperConfiguration(): void {
+  getConfiguredPinPepper();
+}
 
 export function isUsingDefaultPinPepper(): boolean {
-  return !process.env.CARPING_PIN_PEPPER || PIN_PEPPER === DEFAULT_DEV_PEPPER;
+  return !process.env.CARPING_PIN_PEPPER;
 }
 
 // 32 unambiguous uppercase alphanumeric characters (excludes O, 0, I, 1)
@@ -37,20 +59,62 @@ export function normalizePin(pinInput: string): string {
   return pinInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 }
 
-export function hashActivationPin(pin: string, salt: string): string {
+export function getActivationPinHashVersion(): ActivationPinHashVersion {
+  return getConfiguredPinPepper() ? 2 : 1;
+}
+
+function getPinPepper(version: ActivationPinHashVersion): string {
+  if (version === 1) return LEGACY_ACTIVATION_PIN_PEPPER;
+  if (version === 2) {
+    const pepper = getConfiguredPinPepper();
+    if (!pepper) throw new ActivationPinPepperConfigurationError();
+    return pepper;
+  }
+  throw new Error('Unsupported activation PIN hash version.');
+}
+
+export function hashActivationPin(
+  pin: string,
+  salt: string,
+  version: ActivationPinHashVersion = getActivationPinHashVersion()
+): string {
   const normalized = normalizePin(pin);
   return crypto
-    .createHmac('sha256', PIN_PEPPER)
+    .createHmac('sha256', getPinPepper(version))
     .update(`${salt}:${normalized}`)
     .digest('hex');
 }
 
-export function verifyActivationPinHash(pin: string, salt: string, expectedHash: string): boolean {
-  const actualHash = hashActivationPin(pin, salt);
+export function createActivationPinCredentialHash(
+  pin: string,
+  salt: string
+): { activationPinHash: string; pinHashVersion: ActivationPinHashVersion } {
+  const pinHashVersion = getActivationPinHashVersion();
+  return {
+    activationPinHash: hashActivationPin(pin, salt, pinHashVersion),
+    pinHashVersion,
+  };
+}
+
+export function verifyActivationPinHash(
+  pin: string,
+  salt: string,
+  expectedHash: string,
+  version: ActivationPinHashVersion = 1
+): boolean {
+  const actualHash = hashActivationPin(pin, salt, version);
   const a = Buffer.from(actualHash, 'hex');
   const b = Buffer.from(expectedHash, 'hex');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+export function hasActivationPinAttemptsRemaining(failedAttempts: unknown): boolean {
+  return !(Number(failedAttempts || 0) >= 5);
+}
+
+export function isActivationCredentialPending(status: unknown): boolean {
+  return status === 'pending';
 }
 
 // In-memory rate limiter for anonymous endpoints & failed PIN bursts
