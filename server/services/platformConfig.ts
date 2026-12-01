@@ -1086,11 +1086,20 @@ export async function savePaymentGatewayConfigs(params: {
 
   if (getAdminDb()) {
     const privateGatewayMap: Record<string, unknown> = {};
+
     for (const gatewayId of Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]) {
-      privateGatewayMap[gatewayId] = {
-        ...next[gatewayId],
-        credentialVersionId: next[gatewayId].credentialVersion,
+      const gatewayEntry = next[gatewayId];
+
+      const privateEntry = {
+        ...gatewayEntry,
+        credentialVersionId: gatewayEntry.credentialVersion,
       };
+
+      privateGatewayMap[gatewayId] = Object.fromEntries(
+        Object.entries(privateEntry).filter(
+          ([, value]) => value !== undefined
+        )
+      );
     }
     writes.push({
       docPath: 'serverSecrets/payment_gateways',
