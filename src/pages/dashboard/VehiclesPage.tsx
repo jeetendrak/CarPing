@@ -28,7 +28,6 @@ import { useAuth } from '../../contexts/AuthContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import {
   computeDigitalEntitlement,
-  createDigitalTagDirect,
   deleteVehicleDirect,
   formatTimestampDisplay,
   isJsonResponse,
@@ -128,26 +127,18 @@ export function VehiclesPage() {
       body: JSON.stringify({ vehicleId: vehicle.vehicleId }),
     });
 
-    if (isJsonResponse(res)) {
-      const data = await parseJsonResponse<{
-        error?: string;
-        tagId?: string;
-        status?: string;
-        paymentStatus?: string;
-      }>(res);
-      if (!res.ok) throw new Error(data.error || 'Could not generate Digital QR');
-      return {
-        tagId: data.tagId || '',
-        status: data.status || 'temporarily_disabled',
-        paymentStatus: data.paymentStatus || 'pending',
-      };
-    }
-
-    const direct = await createDigitalTagDirect(firebaseUser.uid, vehicle);
+    const data = await parseJsonResponse<{
+      error?: string;
+      tagId?: string;
+      status?: string;
+      paymentStatus?: string;
+    }>(res);
+    if (!res.ok) throw new Error(data.error || 'Could not generate Digital QR');
+    if (!data.tagId) throw new Error('The backend did not return a Digital QR tag ID.');
     return {
-      tagId: direct.tagId,
-      status: direct.status,
-      paymentStatus: direct.paymentStatus,
+      tagId: data.tagId,
+      status: data.status || 'temporarily_disabled',
+      paymentStatus: data.paymentStatus || 'pending',
     };
   };
 
@@ -726,7 +717,7 @@ export function VehiclesPage() {
             setPayModalTagId(null);
             setPayingTagId('');
             setNotice(
-              `Payment confirmed (Invoice ${res.invoiceNumber})! Digital QR ${paidTagId} is now Active and scannable.`
+              `Payment confirmed (Invoice ${res.invoiceNumber})! Digital QR ${paidTagId} is paid. Check its status in Tags; attach a vehicle if it is still pending activation.`
             );
           }}
           onClose={() => {

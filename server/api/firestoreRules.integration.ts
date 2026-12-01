@@ -491,11 +491,49 @@ test('customer can create an unpaid disabled Digital QR tag with matching inacti
   await assertSucceeds(batch.commit());
 });
 
+test('customer cannot link a Digital QR tag to another user’s vehicle while inactive', async () => {
+  const tagId = 'tag_rules_foreign_vehicle_inactive_01';
+  const foreignVehicleId = 'veh_rules_foreign_owner_01';
+  await seedDocument('vehicles', foreignVehicleId, {
+    vehicleId: foreignVehicleId, ownerId: 'another_user_01',
+  });
+  await seedDocument('qrTags', tagId, digitalTag(tagId));
+
+  await assertFails(updateDoc(doc(buyerDb(), 'qrTags', tagId), {
+    vehicleId: foreignVehicleId,
+    updatedAt: serverTimestamp(),
+  }));
+});
+
+test('customer cannot publish a route with a vehicle different from the QR tag owner', async () => {
+  const tagId = 'tag_rules_foreign_route_01';
+  const tokenHash = 'b'.repeat(64);
+  const foreignVehicleId = 'veh_rules_foreign_route_01';
+  await seedDocument('vehicles', foreignVehicleId, {
+    vehicleId: foreignVehicleId, ownerId: 'another_user_02',
+  });
+  await seedDocument('qrTags', tagId, { ...digitalTag(tagId), publicTokenHash: tokenHash });
+
+  await assertFails(setDoc(doc(buyerDb(), 'publicTagIndex', tokenHash), {
+    publicTokenHash: tokenHash,
+    tagId,
+    vehicleId: foreignVehicleId,
+    status: 'temporarily_disabled',
+    allowAnonymousMessages: true,
+    allowMaskedCalls: false,
+    allowEmergency: true,
+    updatedAt: serverTimestamp(),
+  }));
+});
+
 test('customer can attach a paid-order Digital QR tag and publish its route atomically', async () => {
   const orderId = 'ord_rules_paid_tag_attach_01';
   const tagId = 'tag_rules_paid_attach_01';
   const tokenHash = 'd'.repeat(64);
   await seedDocument('orders', orderId, baseOrder(orderId, 'paid'));
+  await seedDocument('vehicles', 'veh_rules_paid_attach_01', {
+    vehicleId: 'veh_rules_paid_attach_01', ownerId: 'buyer_rules_01',
+  });
   await seedDocument('qrTags', tagId, { ...digitalTag(tagId, orderId), publicTokenHash: tokenHash });
   await seedDocument('publicTagIndex', tokenHash, {
     publicTokenHash: tokenHash,
@@ -703,6 +741,9 @@ test('Admin can update metadata on an active physical tag when its consumed PIN 
     failedAttempts: 0,
     createdAt: Timestamp.now(),
     updatedAt: Timestamp.now(),
+  });
+  await seedDocument('vehicles', 'veh_rules_physical_owner_02', {
+    vehicleId: 'veh_rules_physical_owner_02', ownerId: 'buyer_rules_01',
   });
   const adminDb = environment().authenticatedContext(uid, {
     email: 'admin@example.com', email_verified: true,

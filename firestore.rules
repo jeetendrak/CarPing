@@ -196,6 +196,12 @@ service cloud.firestore {
         );
     }
 
+    function hasOwnedVehicleAfter(vehicleId, ownerUid) {
+      return vehicleId is string && vehicleId.size() > 0 &&
+        existsAfter(/databases/$(database)/documents/vehicles/$(vehicleId)) &&
+        getAfter(/databases/$(database)/documents/vehicles/$(vehicleId)).data.ownerId == ownerUid;
+    }
+
     function isUsedActivationCredentialData(d, ownerUid) {
       return d.status == 'used' && d.usedBy == ownerUid;
     }
@@ -212,6 +218,8 @@ service cloud.firestore {
       return tag.tagId == tagId &&
         tag.ownerId == ownerUid &&
         tag.status == 'active' &&
+        ('vehicleId' in tag) &&
+        hasOwnedVehicleAfter(tag.vehicleId, ownerUid) &&
         (
           (
             tag.tagType == 'digital' &&
@@ -267,6 +275,22 @@ service cloud.firestore {
           ownerUid,
           expectedStatus,
           getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data
+        );
+    }
+
+    function isQrTagVehicleRouteConsistentAfter(tagId, ownerUid, routeData) {
+      return existsAfter(/databases/$(database)/documents/qrTags/$(tagId)) &&
+        (
+          (
+            !('vehicleId' in routeData) &&
+            !('vehicleId' in getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data)
+          ) ||
+          (
+            'vehicleId' in routeData &&
+            'vehicleId' in getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data &&
+            routeData.vehicleId == getAfter(/databases/$(database)/documents/qrTags/$(tagId)).data.vehicleId &&
+            hasOwnedVehicleAfter(routeData.vehicleId, ownerUid)
+          )
         );
     }
 
@@ -731,6 +755,7 @@ service cloud.firestore {
         isVerifiedEmail() &&
         isValidQrTag(incoming()) &&
         incoming().tagId == tagId &&
+        (!('vehicleId' in incoming()) || hasOwnedVehicleAfter(incoming().vehicleId, incoming().ownerId)) &&
         !incoming().keys().hasAny(['orderId']) &&
         (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'pending') &&
         incoming().status != 'active' &&
@@ -754,6 +779,7 @@ service cloud.firestore {
         incoming().tagId == tagId &&
         isValidQrTag(incoming()) &&
         !incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus', 'orderId']) &&
+        (!('vehicleId' in incoming()) || hasOwnedVehicleAfter(incoming().vehicleId, incoming().ownerId)) &&
         (
           incoming().status != 'active' ||
           isSafeActiveTagUpdateAfter(tagId, incoming().ownerId)
@@ -830,7 +856,8 @@ service cloud.firestore {
           request.auth.uid,
           incoming().status,
           publicTokenHash
-        );
+        ) &&
+        isQrTagVehicleRouteConsistentAfter(incoming().tagId, request.auth.uid, incoming());
       allow update: if isValidId(publicTokenHash) &&
         isVerifiedEmail() &&
         isValidPublicTagIndex(incoming()) &&
@@ -843,7 +870,8 @@ service cloud.firestore {
           request.auth.uid,
           incoming().status,
           publicTokenHash
-        );
+        ) &&
+        isQrTagVehicleRouteConsistentAfter(incoming().tagId, request.auth.uid, incoming());
       allow delete: if isValidId(publicTokenHash) && (
         isAdmin() || (
           isVerifiedEmail() &&
@@ -865,6 +893,7 @@ service cloud.firestore {
         incoming().tagId == tagId &&
         incoming().ownerId == request.auth.uid &&
         isQrTagRoutingConsistentAfter(tagId, request.auth.uid, incoming().status) &&
+        isQrTagVehicleRouteConsistentAfter(tagId, request.auth.uid, incoming()) &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(tagId) &&
         isVerifiedEmail() &&
@@ -875,6 +904,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['tagId', 'ownerId', 'status', 'updatedAt']) &&
         incoming().keys().hasOnly(['tagId', 'ownerId', 'vehicleId', 'organizationId', 'status', 'updatedAt']) &&
         isQrTagRoutingConsistentAfter(tagId, request.auth.uid, incoming().status) &&
+        isQrTagVehicleRouteConsistentAfter(tagId, request.auth.uid, incoming()) &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(tagId) && (
         isAdmin() ||

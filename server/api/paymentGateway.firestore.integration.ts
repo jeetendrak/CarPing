@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import express, { type Request } from 'express';
@@ -15,31 +15,26 @@ if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(EMULATOR_HOST)) {
 process.env.NODE_ENV = 'test';
 process.env.GCLOUD_PROJECT = TEST_PROJECT_ID;
 
-const { getAdminDb, firebaseConfig } = await import('../configuration/firebaseConfig.ts');
+const { getAdminDb, getAdminAuth, firebaseConfig } = await import('../configuration/firebaseConfig.ts');
 if (firebaseConfig.projectId !== TEST_PROJECT_ID) {
   throw new Error(`Unsafe test project ID: ${firebaseConfig.projectId}`);
 }
 const db = getAdminDb() as NonNullable<ReturnType<typeof getAdminDb>>;
+const adminAuth = getAdminAuth();
+if (!adminAuth) {
+  throw new Error('Firebase Admin Auth did not connect to the Auth Emulator.');
+}
+// Keep the non-null type stable when this client is referenced inside async helpers.
+const requiredAdminAuth = adminAuth as NonNullable<typeof adminAuth>;
 if (!db) {
   throw new Error('Firebase Admin Firestore did not connect to the emulator. REST fallback is forbidden in this test.');
 }
 const { createApiRouter } = await import('./routes.ts');
 
-const CERT_URL =
-  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-const KEY_ID = 'carping-emulator-test-key';
-const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const mockedExternalJson = new Map<string, unknown>();
 const originalFetch = globalThis.fetch.bind(globalThis);
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   const url = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
-  if (url === CERT_URL) {
-    return new Response(JSON.stringify({ [KEY_ID]: publicKeyPem }), {
-      status: 200,
-      headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' },
-    });
-  }
   if (mockedExternalJson.has(url)) {
     return new Response(JSON.stringify(mockedExternalJson.get(url)), {
       status: 200,
@@ -60,28 +55,53 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise
 };
 
 function createIdToken(uid: string): string {
+  // Firebase Auth Emulator accepts emulator-only unsigned ID tokens.
+  // The Admin SDK rejects fabricated RS256 tokens while emulator mode is enabled.
   const now = Math.floor(Date.now() / 1000);
-  const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: KEY_ID, typ: 'JWT' })).toString('base64url');
+  const email = `${uid}@carping-emulator.test`;
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(JSON.stringify({
     iss: `https://securetoken.google.com/${TEST_PROJECT_ID}`,
     aud: TEST_PROJECT_ID,
     sub: uid,
+    user_id: uid,
     iat: now,
+    auth_time: now,
     exp: now + 3600,
-    email: `${uid}@carping-emulator.test`,
+    email,
     email_verified: true,
+    firebase: { sign_in_provider: 'custom', identities: { email: [email] } },
   })).toString('base64url');
-  const unsigned = `${header}.${payload}`;
-  return `${unsigned}.${sign('RSA-SHA256', Buffer.from(unsigned), privateKey).toString('base64url')}`;
+  return `${header}.${payload}.`;
+}
+
+async function ensureAuthEmulatorUser(uid: string, email: string): Promise<void> {
+  try {
+    await requiredAdminAuth.getUser(uid);
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code !== 'auth/user-not-found') throw error;
+    await requiredAdminAuth.createUser({ uid, email, emailVerified: true });
+  }
 }
 
 const WEBHOOK_SECRET = 'local-emulator-only-razorpay-webhook-secret';
 const CREDENTIAL_VERSION_ID = 'razorpay-emulator-version-v1';
 const SECRET_KEY_SENTINEL = 'local-emulator-only-secret-must-not-leak';
+const CASHFREE_WEBHOOK_SECRET = 'local-emulator-only-cashfree-webhook-secret';
+const CASHFREE_CREDENTIAL_VERSION_ID = 'cashfree-emulator-version-v1';
 let server: Server | undefined;
 let baseUrl = '';
 
 before(async () => {
+  // Auth Emulator tokens are only valid for users that exist in the Auth Emulator.
+  // Seed all API-test identities there before the first authenticated request.
+  await Promise.all([
+    ensureAuthEmulatorUser('emulator-customer', 'emulator-customer@carping-emulator.test'),
+    ensureAuthEmulatorUser('emulator-ordinary-admin', 'emulator-ordinary-admin@carping-emulator.test'),
+    ensureAuthEmulatorUser('emulator-super-admin', 'emulator-super-admin@carping-emulator.test'),
+  ]);
+
   await db.doc('admins/emulator-ordinary-admin').set({
     userId: 'emulator-ordinary-admin', role: 'admin', email: 'ordinary@carping-emulator.test',
   });
@@ -99,6 +119,13 @@ before(async () => {
         credentialVersionId: CREDENTIAL_VERSION_ID,
         secondaryName: 'CarPing Emulator', merchantCode: '5999',
       },
+      cashfree: {
+        gatewayId: 'cashfree', enabled: true, mode: 'sandbox',
+        primaryId: 'cf_emulator_app', secretKey: CASHFREE_WEBHOOK_SECRET,
+        webhookSecret: CASHFREE_WEBHOOK_SECRET, credentialOverride: 'configured',
+        credentialVersionId: CASHFREE_CREDENTIAL_VERSION_ID,
+        secondaryName: 'CarPing Emulator', merchantCode: '5999',
+      },
     },
     credentialVersions: {
       razorpay: {
@@ -109,11 +136,22 @@ before(async () => {
           merchantCode: '5999',
         },
       },
+      cashfree: {
+        [CASHFREE_CREDENTIAL_VERSION_ID]: {
+          gatewayId: 'cashfree', enabled: true, mode: 'sandbox',
+          primaryId: 'cf_emulator_app', secretKey: CASHFREE_WEBHOOK_SECRET,
+          webhookSecret: CASHFREE_WEBHOOK_SECRET, secondaryName: 'CarPing Emulator',
+          merchantCode: '5999',
+        },
+      },
     },
   }, { merge: true });
   await db.doc('applicationSettings/payment_gateways').set({
     activeGatewayId: 'razorpay',
-    gateways: { razorpay: { enabled: true, mode: 'sandbox', publicConfig: { keyId: 'rzp_test_emulator_key' } } },
+    gateways: {
+      razorpay: { enabled: true, mode: 'sandbox', publicConfig: { keyId: 'rzp_test_emulator_key' } },
+      cashfree: { enabled: true, mode: 'sandbox', publicConfig: { appId: 'cf_emulator_app' } },
+    },
   }, { merge: true });
 
   const app = express();
@@ -122,6 +160,12 @@ before(async () => {
       (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer);
     },
   }));
+  app.use((req, _res, next) => {
+    if (req.headers['x-test-drop-raw-body'] === '1') {
+      delete (req as Request & { rawBody?: Buffer }).rawBody;
+    }
+    next();
+  });
   app.use('/api', createApiRouter());
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -145,6 +189,121 @@ test('Firestore integration harness blocks unexpected outbound fetch requests', 
     /Blocked unexpected outbound fetch in Firestore integration test/
   );
 });
+test('HTTP public payment gateway discovery never advertises fake development checkout', async () => {
+  const response = await fetch(`${baseUrl}/payments/gateways`);
+  assert.equal(response.status, 200);
+  const body = await response.json() as { devTestCheckoutAvailable?: boolean };
+  assert.equal(body.devTestCheckoutAvailable, false);
+});
+
+test('HTTP generic vehicle attachment cannot activate a physical sticker without its PIN', async () => {
+  const suffix = cryptoRandomSuffix();
+  const tagId = `tag_emulator_pin_required_${suffix}`;
+  const vehicleId = `veh_emulator_pin_required_${suffix}`;
+  await db.doc(`vehicles/${vehicleId}`).set({
+    vehicleId,
+    ownerId: 'emulator-customer',
+    vehicleType: 'car',
+    brand: 'Emulator',
+    model: 'PIN Test',
+    registrationNumber: `MH12${suffix.slice(0, 4).toUpperCase()}`,
+    status: 'active',
+  });
+  await db.doc(`qrTags/${tagId}`).set({
+    tagId,
+    publicToken: `pin-test-${suffix}`,
+    publicTokenHash: 'c'.repeat(64),
+    ownerId: 'emulator-customer',
+    tagType: 'physical_car',
+    status: 'pending_activation',
+    paymentStatus: 'paid',
+  });
+
+  const response = await fetch(`${baseUrl}/tags/attach-vehicle`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${createIdToken('emulator-customer')}`,
+    },
+    body: JSON.stringify({ tagId, vehicleId }),
+  });
+  assert.equal(response.status, 409, await response.text());
+  const savedTag = await db.doc(`qrTags/${tagId}`).get();
+  assert.equal(savedTag.data()?.status, 'pending_activation');
+});
+
+test('HTTP physical sticker can be assigned a replacement vehicle after its PIN was consumed', async () => {
+  const suffix = cryptoRandomSuffix();
+  const tagId = `tag_emulator_pin_reassigned_${suffix}`;
+  const vehicleId = `veh_emulator_pin_reassigned_${suffix}`;
+  await db.doc(`vehicles/${vehicleId}`).set({
+    vehicleId,
+    ownerId: 'emulator-customer',
+    vehicleType: 'car',
+    brand: 'Emulator',
+    model: 'Replacement Vehicle',
+    registrationNumber: `MH12${suffix.slice(0, 4).toUpperCase()}`,
+    status: 'active',
+  });
+  await db.doc(`qrTags/${tagId}`).set({
+    tagId,
+    publicToken: `pin-reassign-${suffix}`,
+    publicTokenHash: 'e'.repeat(64),
+    ownerId: 'emulator-customer',
+    tagType: 'physical_car',
+    status: 'pending_activation',
+    paymentStatus: 'paid',
+    activatedAt: new Date(),
+  });
+  await db.doc(`tagActivationCredentials/${tagId}`).set({
+    tagId, status: 'used', usedBy: 'emulator-customer',
+  });
+
+  const response = await fetch(`${baseUrl}/tags/attach-vehicle`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${createIdToken('emulator-customer')}`,
+    },
+    body: JSON.stringify({ tagId, vehicleId }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  const savedTag = (await db.doc(`qrTags/${tagId}`).get()).data();
+  assert.equal(savedTag?.status, 'active');
+  assert.equal(savedTag?.vehicleId, vehicleId);
+  assert.equal((await db.doc(`tagRouting/${tagId}`).get()).data()?.status, 'active');
+});
+
+test('HTTP tag status route cannot activate a physical sticker without a consumed PIN', async () => {
+  const suffix = cryptoRandomSuffix();
+  const tagId = `tag_emulator_status_pin_required_${suffix}`;
+  await db.doc(`qrTags/${tagId}`).set({
+    tagId,
+    publicToken: `status-pin-test-${suffix}`,
+    publicTokenHash: 'd'.repeat(64),
+    ownerId: 'emulator-customer',
+    tagType: 'physical_car',
+    status: 'pending_activation',
+    paymentStatus: 'paid',
+  });
+  await db.doc(`tagActivationCredentials/${tagId}`).set({
+    tagId,
+    status: 'pending',
+    usedBy: null,
+  });
+
+  const response = await fetch(`${baseUrl}/tags/status`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${createIdToken('emulator-customer')}`,
+    },
+    body: JSON.stringify({ tagId, status: 'active' }),
+  });
+  assert.equal(response.status, 409, await response.text());
+  assert.equal((await db.doc(`qrTags/${tagId}`).get()).data()?.status, 'pending_activation');
+});
+
 test('HTTP gateway admin routes reject unauthenticated and ordinary Admin users', async () => {
   const anonymous = await fetch(`${baseUrl}/admin/payment-gateways`);
   assert.equal(anonymous.status, 401);
@@ -168,6 +327,7 @@ test('HTTP gateway admin route allows Super Admin and never returns raw secrets'
   const serialized = JSON.stringify(body);
   assert.equal(serialized.includes(SECRET_KEY_SENTINEL), false);
   assert.equal(serialized.includes(WEBHOOK_SECRET), false);
+  assert.equal(serialized.includes(CASHFREE_WEBHOOK_SECRET), false);
 });
 
 async function createPendingRazorpayOrder(orderId: string, providerOrderId: string): Promise<void> {
@@ -245,12 +405,19 @@ test('HTTP Razorpay verification route uses the saved provider order and histori
   }
 });
 
-async function postRazorpayWebhook(payload: Record<string, unknown>): Promise<Response> {
+async function postRazorpayWebhook(
+  payload: Record<string, unknown>,
+  dropRawBody = false
+): Promise<Response> {
   const rawBody = JSON.stringify(payload);
   const signature = createHmac('sha256', WEBHOOK_SECRET).update(Buffer.from(rawBody, 'utf8')).digest('hex');
   return fetch(`${baseUrl}/webhooks/razorpay`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-razorpay-signature': signature },
+    headers: {
+      'content-type': 'application/json',
+      'x-razorpay-signature': signature,
+      ...(dropRawBody ? { 'x-test-drop-raw-body': '1' } : {}),
+    },
     body: rawBody,
   });
 }
@@ -278,6 +445,83 @@ function razorpayCapturedPayload(orderId: string, providerOrderId: string, provi
   };
 }
 
+test('HTTP Razorpay webhook rejects missing raw request bytes', async () => {
+  const response = await postRazorpayWebhook({ event: 'payment.captured', payload: {} }, true);
+  assert.equal(response.status, 400);
+  const body = await response.json() as { error?: string };
+  assert.match(body.error || '', /Raw webhook body is unavailable/);
+});
+
+test('HTTP Cashfree webhook rejects missing raw request bytes', async () => {
+  const response = await fetch(`${baseUrl}/webhooks/cashfree`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-webhook-timestamp': '1730000000000',
+      'x-webhook-signature': 'not-a-valid-signature',
+      'x-test-drop-raw-body': '1',
+    },
+    body: JSON.stringify({ data: {} }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json() as { error?: string };
+  assert.match(body.error || '', /Raw webhook body is unavailable/);
+});
+
+test('HTTP Cashfree webhook rejects an order with missing order currency', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_cashfree_currency_${suffix}`;
+  // Cashfree's order_id echoes the CarPing order ID submitted at checkout.
+  const providerOrderId = orderId;
+  const providerPaymentId = `cf_payment_${suffix}`;
+  const timestamp = String(Date.now());
+  await db.doc(`orders/${orderId}`).set({
+    orderId,
+    userId: 'emulator-customer',
+    items: [{ productId: 'prod_digital_qr', tagType: 'digital', tagCount: 1, quantity: 1 }],
+    totalAmount: 149,
+    currency: 'INR',
+    paymentStatus: 'pending',
+    fulfilmentStatus: 'pending',
+    paymentGatewayId: 'cashfree',
+    selectedGateway: 'cashfree',
+    paymentGatewayMode: 'sandbox',
+    credentialVersionId: CASHFREE_CREDENTIAL_VERSION_ID,
+    providerOrderId,
+    shippingDetails: {},
+  });
+  const seededCashfreeOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(seededCashfreeOrder.exists, true, 'Cashfree test order fixture must be persisted before webhook delivery');
+  assert.equal(seededCashfreeOrder.data()?.providerOrderId, providerOrderId);
+
+  const rawBody = JSON.stringify({
+    data: {
+      order: { order_id: providerOrderId, order_amount: 149 },
+      payment: {
+        cf_payment_id: providerPaymentId,
+        payment_status: 'SUCCESS',
+        payment_currency: 'INR',
+        payment_amount: 149,
+      },
+    },
+  });
+  const signature = createHmac('sha256', CASHFREE_WEBHOOK_SECRET)
+    .update(`${timestamp}${rawBody}`)
+    .digest('base64');
+  const response = await fetch(`${baseUrl}/webhooks/cashfree`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-webhook-timestamp': timestamp,
+      'x-webhook-signature': signature,
+    },
+    body: rawBody,
+  });
+  assert.equal(response.status, 400, await response.text());
+  const savedOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(savedOrder.data()?.paymentStatus, 'pending');
+});
+
 test('HTTP Razorpay webhook rejects currency mismatch without fulfilling the order', async () => {
   const suffix = cryptoRandomSuffix();
   const orderId = `ord_emulator_currency_${suffix}`;
@@ -295,6 +539,106 @@ test('HTTP Razorpay webhook rejects currency mismatch without fulfilling the ord
 function cryptoRandomSuffix(): string {
   return Math.random().toString(36).slice(2, 12);
 }
+
+test('HTTP Razorpay verification activates an already-linked Digital QR and its public routes', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_target_tag_${suffix}`;
+  const providerOrderId = `order_emulator_target_tag_${suffix}`;
+  const providerPaymentId = `pay_emulator_target_tag_${suffix}`;
+  const tagId = `tag_emulator_target_${suffix}`;
+  const vehicleId = `veh_emulator_target_${suffix}`;
+  const publicToken = `emulator-public-token-${suffix}`;
+  const publicTokenHash = 'a'.repeat(64);
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+  await db.doc(`orders/${orderId}`).update({ shippingDetails: { targetTagId: tagId } });
+  await db.doc(`vehicles/${vehicleId}`).set({
+    vehicleId,
+    ownerId: 'emulator-customer',
+    vehicleType: 'car',
+    brand: 'Emulator',
+    model: 'Test Vehicle',
+    colour: 'White',
+    description: 'Local payment activation test',
+    publicDisplaySettings: {
+      allowAnonymousMessages: true,
+      allowMaskedCalls: false,
+      allowEmergency: true,
+    },
+    status: 'active',
+  });
+  await db.doc(`qrTags/${tagId}`).set({
+    tagId,
+    publicToken,
+    publicTokenHash,
+    ownerId: 'emulator-customer',
+    vehicleId,
+    tagType: 'digital',
+    status: 'temporarily_disabled',
+    paymentStatus: 'pending',
+    scanCount: 0,
+  });
+  await db.doc(`publicTagIndex/${publicTokenHash}`).set({
+    publicTokenHash,
+    tagId,
+    vehicleId,
+    status: 'temporarily_disabled',
+    allowAnonymousMessages: true,
+    allowMaskedCalls: false,
+    allowEmergency: true,
+  });
+  await db.doc(`tagRouting/${tagId}`).set({
+    tagId,
+    ownerId: 'emulator-customer',
+    vehicleId,
+    status: 'temporarily_disabled',
+  });
+
+  const providerOrderUrl = `https://api.razorpay.com/v1/orders/${encodeURIComponent(providerOrderId)}`;
+  const providerPaymentUrl = `https://api.razorpay.com/v1/payments/${encodeURIComponent(providerPaymentId)}`;
+  mockedExternalJson.set(providerOrderUrl, {
+    id: providerOrderId,
+    receipt: orderId,
+    amount: 14900,
+    notes: { carpingOrderId: orderId },
+  });
+  mockedExternalJson.set(providerPaymentUrl, {
+    id: providerPaymentId,
+    order_id: providerOrderId,
+    status: 'captured',
+    amount: 14900,
+    currency: 'INR',
+  });
+
+  try {
+    const signature = createHmac('sha256', SECRET_KEY_SENTINEL)
+      .update(`${providerOrderId}|${providerPaymentId}`)
+      .digest('hex');
+    const response = await fetch(`${baseUrl}/payments/verify`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${createIdToken('emulator-customer')}`,
+      },
+      body: JSON.stringify({
+        orderId,
+        razorpay_order_id: providerOrderId,
+        razorpay_payment_id: providerPaymentId,
+        razorpay_signature: signature,
+      }),
+    });
+    const responseText = await response.text();
+    assert.equal(response.status, 200, responseText);
+    assert.equal((JSON.parse(responseText) as { success?: boolean }).success, true);
+
+    assert.equal((await db.doc(`qrTags/${tagId}`).get()).data()?.status, 'active');
+    assert.equal((await db.doc(`qrTags/${tagId}`).get()).data()?.paymentStatus, 'paid');
+    assert.equal((await db.doc(`publicTagIndex/${publicTokenHash}`).get()).data()?.status, 'active');
+    assert.equal((await db.doc(`tagRouting/${tagId}`).get()).data()?.status, 'active');
+  } finally {
+    mockedExternalJson.delete(providerOrderUrl);
+    mockedExternalJson.delete(providerPaymentUrl);
+  }
+});
 
 test('HTTP Razorpay webhook uses the Firestore transaction under concurrent duplicate delivery', async () => {
   const suffix = cryptoRandomSuffix();

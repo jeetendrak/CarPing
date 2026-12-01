@@ -319,17 +319,7 @@ export async function runRazorpaySdkModal(params: {
 }): Promise<VerifiedPaymentResult> {
   const { order, description, prefill, getIdToken } = params;
   if (!order.razorpay?.configured || !order.razorpay.keyId || !order.razorpay.orderId) {
-    if (!order.devTestCheckoutAvailable) {
-      throw new Error('Razorpay credentials are not configured on this server.');
-    }
-    const result = await verifyGatewayPayment({
-      payload: { orderId: order.orderId, mode: 'dev_test' },
-      invoiceNumber: order.invoiceNumber,
-      totalAmount: order.totalAmount,
-      getIdToken,
-    });
-    if (result.type !== 'paid') throw new Error(result.result.message);
-    return result.result;
+    throw new Error('Razorpay credentials are not configured on this server.');
   }
 
   const loaded = await loadRazorpaySdk();
@@ -388,21 +378,7 @@ export async function runCashfreeSdkModal(params: {
 }): Promise<VerifiedPaymentResult> {
   const { order, getIdToken } = params;
   if (!order.cashfree?.configured || !order.cashfree.paymentSessionId) {
-    if (!order.devTestCheckoutAvailable) {
-      throw new Error('Cashfree credentials are not configured on this server.');
-    }
-    const result = await verifyGatewayPayment({
-      payload: {
-        orderId: order.orderId,
-        mode: 'cashfree',
-        cashfreeOrderId: order.orderId,
-      },
-      invoiceNumber: order.invoiceNumber,
-      totalAmount: order.totalAmount,
-      getIdToken,
-    });
-    if (result.type !== 'paid') throw new Error(result.result.message);
-    return result.result;
+    throw new Error('Cashfree credentials are not configured on this server.');
   }
 
   const loaded = await loadCashfreeSdk();

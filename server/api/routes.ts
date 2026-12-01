@@ -342,7 +342,7 @@ export function createApiRouter() {
         activeGatewayId: activeGatewayId || null,
         checkoutAvailable:
           Boolean(activeGatewayId && isGatewayConfigured(runtime[activeGatewayId as PaymentGatewayId])),
-        devTestCheckoutAvailable: process.env.NODE_ENV !== 'production',
+        devTestCheckoutAvailable: false,
       });
     } catch (err) {
       res.status(500).json({
@@ -1358,13 +1358,33 @@ export function createApiRouter() {
       }
 
       const userIsAdmin = await isUserAdmin(user, idToken);
-      if ((tag.ownerId !== user.uid || vehicle.ownerId !== user.uid) && !userIsAdmin) {
-        res.status(403).json({ error: 'You do not own both this tag and vehicle.' });
+      const tagOwnerId = String(tag.ownerId || user.uid);
+      if ((tag.ownerId !== user.uid && !userIsAdmin) || vehicle.ownerId !== tagOwnerId) {
+        res.status(403).json({ error: 'The selected vehicle must belong to this QR tag owner.' });
         return;
       }
       if (tag.status === 'revoked') {
         res.status(400).json({ error: 'Revoked tags cannot be assigned to a vehicle.' });
         return;
+      }
+      let hasUsedPhysicalPin = false;
+      if (tag.tagType !== 'digital') {
+        const adminDb = getAdminDb();
+        if (adminDb) {
+          const credentialSnap = await adminDb.doc(`tagActivationCredentials/${tagId}`).get();
+          const credential = credentialSnap.exists
+            ? (credentialSnap.data() as Record<string, unknown>)
+            : null;
+          hasUsedPhysicalPin = Boolean(
+            credential && credential.status === 'used' && credential.usedBy === tagOwnerId
+          );
+        }
+        if (!hasUsedPhysicalPin) {
+          res.status(409).json({
+            error: 'Activate this physical sticker with its PIN before attaching or changing its vehicle.',
+          });
+          return;
+        }
       }
 
       const ownerId = String(tag.ownerId || user.uid);
@@ -1381,7 +1401,7 @@ export function createApiRouter() {
         }
       }
 
-      const isPaid = tag.tagType !== 'digital' || state.isTagPaid(tag);
+      const isPaid = tag.tagType === 'digital' ? state.isTagPaid(tag) : hasUsedPhysicalPin;
       const nextStatus = isPaid ? 'active' : 'temporarily_disabled';
       const publicTokenHash = String(tag.publicTokenHash || '');
       const pubSettings = (vehicle.publicDisplaySettings as Record<string, unknown>) || {};
@@ -1727,6 +1747,22 @@ export function createApiRouter() {
         return;
       }
 
+      let hasUsedPhysicalPin = false;
+      if (tag.tagType !== 'digital') {
+        const adminDb = getAdminDb();
+        if (adminDb) {
+          const credentialSnap = await adminDb.doc(`tagActivationCredentials/${tagId}`).get();
+          const credential = credentialSnap.exists
+            ? (credentialSnap.data() as Record<string, unknown>)
+            : null;
+          hasUsedPhysicalPin = Boolean(
+            credential &&
+            credential.status === 'used' &&
+            credential.usedBy === String(tag.ownerId || user.uid)
+          );
+        }
+      }
+
       if (nextStatus === 'restore') {
         if (tag.status !== 'revoked') {
           res.status(400).json({ error: 'Only revoked tags can be restored.' });
@@ -1736,7 +1772,7 @@ export function createApiRouter() {
         const ownerId = String(tag.ownerId || user.uid);
         const state = await loadUserDigitalState(ownerId, idToken);
         const isPaid =
-          tag.tagType === 'digital' ? state.isTagPaid(tag) : Boolean(tag.activatedAt);
+          tag.tagType === 'digital' ? state.isTagPaid(tag) : hasUsedPhysicalPin;
 
         let keepVehicle: Record<string, unknown> | null = null;
         let keepVehicleId = '';
@@ -1915,6 +1951,25 @@ export function createApiRouter() {
         if (!tag.vehicleId) {
           res.status(400).json({
             error: 'Please attach a vehicle to this Digital QR tag before activating it.',
+          });
+          return;
+        }
+      }
+
+      if (nextStatus === 'active') {
+        if (tag.tagType !== 'digital' && !hasUsedPhysicalPin) {
+          res.status(409).json({
+            error: 'Physical stickers can only be activated after their PIN has been successfully consumed.',
+          });
+          return;
+        }
+        const ownerId = String(tag.ownerId || user.uid);
+        const linkedVehicle = tag.vehicleId
+          ? await getDocByPath(`vehicles/${String(tag.vehicleId)}`, idToken)
+          : null;
+        if (!linkedVehicle || linkedVehicle.ownerId !== ownerId) {
+          res.status(403).json({
+            error: 'The linked vehicle must exist and belong to the QR tag owner before activation.',
           });
           return;
         }
@@ -3279,6 +3334,7 @@ export function createApiRouter() {
       }
 
       let targetTagSnap: DocumentSnapshot | null = null;
+      let targetVehicleSnap: DocumentSnapshot | null = null;
       const orderShipping =
         (order.shippingDetails as Record<string, unknown> | undefined) || {};
       const targetTagId = sanitizeText(orderShipping.targetTagId, 128);
@@ -3286,6 +3342,13 @@ export function createApiRouter() {
       const targetTagType = String(itemsForTarget[0]?.tagType || 'digital');
       if (targetTagType === 'digital' && targetTagId) {
         targetTagSnap = await transaction.get(adminDb.doc(`qrTags/${targetTagId}`));
+        if (targetTagSnap.exists) {
+          const targetTagData = targetTagSnap.data() as Record<string, unknown>;
+          const targetVehicleId = sanitizeText(targetTagData.vehicleId, 128);
+          if (targetVehicleId) {
+            targetVehicleSnap = await transaction.get(adminDb.doc(`vehicles/${targetVehicleId}`));
+          }
+        }
       }
 
       if (order.paymentStatus === 'paid') {
@@ -3383,16 +3446,80 @@ export function createApiRouter() {
             existingTag.tagType === 'digital'
           ) {
             const publicToken = String(existingTag.publicToken || '');
-            transaction.set(
-              tagRef,
-              {
-                orderId: params.orderId,
-                paymentStatus: 'paid',
-                status: 'pending_activation',
-                updatedAt: FieldValue.serverTimestamp(),
-              },
-              { merge: true }
+            const publicTokenHash = sanitizeText(existingTag.publicTokenHash, 128);
+            const existingVehicleId = sanitizeText(existingTag.vehicleId, 128);
+            const targetVehicle = targetVehicleSnap?.exists
+              ? (targetVehicleSnap.data() as Record<string, unknown>)
+              : null;
+            const vehicleIsOwned = Boolean(
+              existingVehicleId && targetVehicle && targetVehicle.ownerId === ownerUserId
             );
+            const canActivate = vehicleIsOwned && Boolean(publicTokenHash);
+            const nextStatus = canActivate ? 'active' : 'pending_activation';
+            const tagPatch: Record<string, unknown> = {
+              orderId: params.orderId,
+              paymentStatus: 'paid',
+              status: nextStatus,
+              updatedAt: FieldValue.serverTimestamp(),
+            };
+            if (canActivate) {
+              tagPatch.activatedAt = FieldValue.serverTimestamp();
+            } else if (existingVehicleId && !vehicleIsOwned) {
+              tagPatch.vehicleId = FieldValue.delete();
+            }
+            transaction.set(tagRef, tagPatch, { merge: true });
+
+            if (publicTokenHash) {
+              const publicRef = adminDb.doc(`publicTagIndex/${publicTokenHash}`);
+              const routingRef = adminDb.doc(`tagRouting/${targetTagId}`);
+              if (canActivate && targetVehicle) {
+                const pubSettings = (targetVehicle.publicDisplaySettings as Record<string, unknown>) || {};
+                const vehicleId = existingVehicleId;
+                const organizationId = sanitizeText(targetVehicle.organizationId, 128);
+                transaction.set(publicRef, {
+                  publicTokenHash,
+                  tagId: targetTagId,
+                  vehicleId,
+                  ...(organizationId ? { organizationId } : {}),
+                  vehicleType: String(targetVehicle.vehicleType || 'car'),
+                  brand: String(targetVehicle.brand || ''),
+                  model: String(targetVehicle.model || ''),
+                  colour: String(targetVehicle.colour || ''),
+                  publicDescription: String(targetVehicle.description || ''),
+                  status: 'active',
+                  allowAnonymousMessages: pubSettings.allowAnonymousMessages !== false,
+                  allowMaskedCalls: pubSettings.allowMaskedCalls === true,
+                  allowEmergency: pubSettings.allowEmergency !== false,
+                  updatedAt: FieldValue.serverTimestamp(),
+                });
+                transaction.set(routingRef, {
+                  tagId: targetTagId,
+                  ownerId: ownerUserId,
+                  vehicleId,
+                  ...(organizationId ? { organizationId } : {}),
+                  status: 'active',
+                  updatedAt: FieldValue.serverTimestamp(),
+                });
+              } else {
+                // A paid but unassigned QR remains inactive until its owner attaches a vehicle.
+                transaction.set(publicRef, {
+                  publicTokenHash,
+                  tagId: targetTagId,
+                  status: 'pending_activation',
+                  allowAnonymousMessages: true,
+                  allowMaskedCalls: false,
+                  allowEmergency: true,
+                  updatedAt: FieldValue.serverTimestamp(),
+                });
+                transaction.set(routingRef, {
+                  tagId: targetTagId,
+                  ownerId: ownerUserId,
+                  status: 'pending_activation',
+                  updatedAt: FieldValue.serverTimestamp(),
+                });
+              }
+            }
+
             provisionedTags.push({
               tagId: targetTagId,
               tagType: 'digital',
@@ -3876,7 +4003,7 @@ export function createApiRouter() {
                 upiUri: googleUpiUri,
               }
             : null,
-        devTestCheckoutAvailable: process.env.NODE_ENV !== 'production',
+        devTestCheckoutAvailable: false,
       });
     } catch (err) {
       res.status(500).json({
@@ -4418,6 +4545,10 @@ export function createApiRouter() {
   // Razorpay Webhook Handler with Raw-Body HMAC Verification & Idempotent Reconciliation
   router.post('/webhooks/razorpay', async (req: RawBodyRequest, res: Response) => {
     const signature = String(req.headers['x-razorpay-signature'] || '');
+    if (!Buffer.isBuffer(req.rawBody) || req.rawBody.length === 0) {
+      res.status(400).json({ error: 'Raw webhook body is unavailable; signature verification cannot proceed.' });
+      return;
+    }
 
     if (!getAdminDb()) {
       res.status(503).json({
@@ -4490,7 +4621,7 @@ export function createApiRouter() {
             res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
             return;
           }
-          const rawPayload = req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+          const rawPayload = req.rawBody;
           const expected = crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
           if (!timingSafeEqualHex(expected, signature)) {
             res.status(400).json({ error: 'Invalid webhook signature.' });
@@ -4691,6 +4822,10 @@ export function createApiRouter() {
   router.post('/webhooks/cashfree', async (req: RawBodyRequest, res: Response) => {
     const timestamp = String(req.headers['x-webhook-timestamp'] || '');
     const signature = String(req.headers['x-webhook-signature'] || '');
+    if (!Buffer.isBuffer(req.rawBody) || req.rawBody.length === 0) {
+      res.status(400).json({ error: 'Raw webhook body is unavailable; signature verification cannot proceed.' });
+      return;
+    }
     if (!timestamp || !signature) {
       res.status(400).json({ error: 'Cashfree webhook secret or signature headers missing.' });
       return;
@@ -4759,7 +4894,7 @@ export function createApiRouter() {
         res.status(400).json({ error: 'Cashfree webhook secret is unavailable.' });
         return;
       }
-      const rawBody = (req.rawBody || Buffer.from(JSON.stringify(req.body || {}), 'utf8')).toString('utf8');
+      const rawBody = req.rawBody.toString('utf8');
       const expectedBase64 = crypto
         .createHmac('sha256', secret)
         .update(`${timestamp}${rawBody}`)
@@ -4777,7 +4912,7 @@ export function createApiRouter() {
           res.status(400).json({ error: 'Cashfree payment currency mismatch.' });
           return;
         }
-        if (String(cfOrder.order_currency || 'INR') !== 'INR') {
+        if (cfOrder.order_currency !== 'INR') {
           res.status(400).json({ error: 'Cashfree order currency mismatch.' });
           return;
         }
