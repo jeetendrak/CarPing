@@ -194,13 +194,31 @@ export function createApiRouter() {
   // Health & Single-Database Firebase Status Report
   router.get('/health', async (_req: Request, res: Response) => {
     const isProd = process.env.NODE_ENV === 'production';
-    const firebaseHealth = await checkSingleDatabaseHealth();
+
+    const [firebaseHealth, runtimeGateways] = await Promise.all([
+      checkSingleDatabaseHealth(),
+      getRuntimePaymentGateways(),
+    ]);
+
+    const providerStatuses = getProviderStatuses();
+
+    const providers = {
+      ...providerStatuses,
+      razorpay: {
+        configured: isGatewayConfigured(runtimeGateways.razorpay),
+        mode:
+          runtimeGateways.razorpay.mode === 'live'
+            ? 'production'
+            : 'test',
+      },
+    };
+
     res.json({
       status: 'ok',
       service: 'CarPing API',
       mode: isProd ? 'production' : 'development',
       firebase: firebaseHealth,
-      providers: getProviderStatuses(),
+      providers,
       timestamp: new Date().toISOString(),
     });
   });
