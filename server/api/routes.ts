@@ -5,6 +5,7 @@ import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   checkSingleDatabaseHealth,
   firebaseConfig,
+  IS_STAGING_ENVIRONMENT,
   getAdminAuth,
   getAdminDb,
   verifyFirebaseIdToken,
@@ -3720,7 +3721,11 @@ export function createApiRouter() {
     const gwConfig = runtimeGateways[selectedGateway];
     const gatewayConfigured = isGatewayConfigured(gwConfig);
 
-    if (process.env.NODE_ENV === 'production' && gwConfig.mode !== 'live') {
+    if (
+      !IS_STAGING_ENVIRONMENT &&
+      process.env.NODE_ENV === 'production' &&
+      gwConfig.mode !== 'live'
+    ) {
       res.status(400).json({
         error: 'Sandbox payment gateways cannot be used for checkout in production.',
       });
@@ -4610,59 +4615,44 @@ export function createApiRouter() {
         return;
       }
 
-      if (carpingOrderId) {
-        const orderForSecret = await getDocByPath(`orders/${carpingOrderId}`);
-        if (orderForSecret) {
-          if (String(orderForSecret.paymentGatewayId || orderForSecret.selectedGateway || '') !== 'razorpay') {
-            res.status(400).json({ error: 'Webhook provider does not match the order payment gateway.' });
-            return;
-          }
-          const credentialVersionId = String(
-            orderForSecret.credentialVersionId || orderForSecret.credentialVersion || ''
-          );
-          const historical = await getCredentialsForOrder(
-            'razorpay',
-            credentialVersionId || undefined
-          );
-          if (credentialVersionId && !historical) {
-            res.status(409).json({ error: 'Razorpay historical webhook credentials are unavailable.' });
-            return;
-          }
-          const runtimeGateways = await getRuntimePaymentGateways();
-          const secret =
-            historical
-              ? historical.webhookSecret
-              : (!credentialVersionId
-                  ? (runtimeGateways.razorpay.webhookSecret || process.env.RAZORPAY_WEBHOOK_SECRET || '')
-                  : '');
-          if (!secret) {
-            res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
-            return;
-          }
-          const rawPayload = req.rawBody;
-          const expected = crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
-          if (!timingSafeEqualHex(expected, signature)) {
-            res.status(400).json({ error: 'Invalid webhook signature.' });
-            return;
-          }
-        } else if (!getAdminDb()) {
-          res.status(503).json({
-            error: 'Firebase Admin SDK service account not configured for webhook reconciliation.',
-          });
-          return;
-        }
+      const order = await getDocByPath(`orders/${carpingOrderId}`);
+      if (!order) {
+        res.status(404).json({ error: 'CarPing order was not found for this Razorpay webhook.' });
+        return;
+      }
+      if (String(order.paymentGatewayId || order.selectedGateway || '') !== 'razorpay') {
+        res.status(400).json({ error: 'Webhook provider does not match the order payment gateway.' });
+        return;
       }
 
-      if ((event === 'order.paid' || event === 'payment.captured') && carpingOrderId) {
-        const order = await getDocByPath(`orders/${carpingOrderId}`);
-        if (!order) {
-          res.json({ received: true, ignored: true, reason: 'order_not_found' });
-          return;
-        }
-        if (String(order.paymentGatewayId || order.selectedGateway || '') !== 'razorpay') {
-          res.status(400).json({ error: 'Webhook provider does not match the order payment gateway.' });
-          return;
-        }
+      const credentialVersionId = String(
+        order.credentialVersionId || order.credentialVersion || ''
+      );
+      const historical = await getCredentialsForOrder(
+        'razorpay',
+        credentialVersionId || undefined
+      );
+      if (credentialVersionId && !historical) {
+        res.status(409).json({ error: 'Razorpay historical webhook credentials are unavailable.' });
+        return;
+      }
+      const runtimeGateways = await getRuntimePaymentGateways();
+      const secret = historical
+        ? historical.webhookSecret
+        : (!credentialVersionId
+            ? (runtimeGateways.razorpay.webhookSecret || process.env.RAZORPAY_WEBHOOK_SECRET || '')
+            : '');
+      if (!secret) {
+        res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
+        return;
+      }
+      const expected = crypto.createHmac('sha256', secret).update(req.rawBody).digest('hex');
+      if (!timingSafeEqualHex(expected, signature)) {
+        res.status(400).json({ error: 'Invalid webhook signature.' });
+        return;
+      }
+
+      if (event === 'order.paid' || event === 'payment.captured') {
         if (!providerPaymentId) {
           res.status(400).json({ error: 'Razorpay webhook has no provider payment ID.' });
           return;
@@ -4715,34 +4705,49 @@ export function createApiRouter() {
         return;
       }
 
-      if (event === 'payment.failed' && carpingOrderId && providerPaymentId) {
-        const order = await getDocByPath(`orders/${carpingOrderId}`);
-        if (order) {
-          const paymentId = `rp_fail_${providerPaymentId.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(
-            0,
-            120
-          );
-          const existingFail = await getDocByPath(`payments/${paymentId}`);
-          if (!existingFail) {
-            await commitWrites([
-              {
-                docPath: `payments/${paymentId}`,
-                data: {
-                  paymentId,
-                  orderId: carpingOrderId,
-                  userId: String(order.userId),
-                  provider: 'razorpay',
-                  providerOrderId: providerOrderId || carpingOrderId,
-                  providerPaymentId,
-                  amount: Number(order.totalAmount || 0),
-                  currency: 'INR',
-                  status: 'failed',
-                  mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
-                  createdAt: SERVER_TIMESTAMP_SENTINEL,
-                },
+      if (event === 'payment.failed') {
+        if (!paymentEntity || paymentEntity.status !== 'failed') {
+          res.status(400).json({ error: 'Razorpay failed webhook must contain a failed payment entity.' });
+          return;
+        }
+        if (!providerPaymentId) {
+          res.status(400).json({ error: 'Razorpay failed webhook has no provider payment ID.' });
+          return;
+        }
+        const savedProviderOrderId = sanitizeText(order.providerOrderId, 128);
+        if (!savedProviderOrderId || !providerOrderId || savedProviderOrderId !== providerOrderId) {
+          res.status(400).json({ error: 'Razorpay failed webhook order ID does not match the saved provider order.' });
+          return;
+        }
+        if (orderEntity?.id && orderEntity.id !== providerOrderId) {
+          res.status(400).json({ error: 'Razorpay payment and order entities reference different provider orders.' });
+          return;
+        }
+
+        const paymentId = `rp_fail_${providerPaymentId.replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(
+          0,
+          120
+        );
+        const existingFail = await getDocByPath(`payments/${paymentId}`);
+        if (!existingFail) {
+          await commitWrites([
+            {
+              docPath: `payments/${paymentId}`,
+              data: {
+                paymentId,
+                orderId: carpingOrderId,
+                userId: String(order.userId),
+                provider: 'razorpay',
+                providerOrderId,
+                providerPaymentId,
+                amount: Number(order.totalAmount || 0),
+                currency: 'INR',
+                status: 'failed',
+                mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
+                createdAt: SERVER_TIMESTAMP_SENTINEL,
               },
-            ]);
-          }
+            },
+          ]);
         }
       }
 

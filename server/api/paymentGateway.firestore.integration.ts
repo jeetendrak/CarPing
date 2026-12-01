@@ -407,10 +407,12 @@ test('HTTP Razorpay verification route uses the saved provider order and histori
 
 async function postRazorpayWebhook(
   payload: Record<string, unknown>,
-  dropRawBody = false
+  dropRawBody = false,
+  signatureOverride?: string
 ): Promise<Response> {
   const rawBody = JSON.stringify(payload);
-  const signature = createHmac('sha256', WEBHOOK_SECRET).update(Buffer.from(rawBody, 'utf8')).digest('hex');
+  const signature = signatureOverride ?? createHmac('sha256', WEBHOOK_SECRET)
+    .update(Buffer.from(rawBody, 'utf8')).digest('hex');
   return fetch(`${baseUrl}/webhooks/razorpay`, {
     method: 'POST',
     headers: {
@@ -420,6 +422,28 @@ async function postRazorpayWebhook(
     },
     body: rawBody,
   });
+}
+
+function razorpayFailedPayload(orderId: string, providerOrderId: string, providerPaymentId: string, status = 'failed') {
+  return {
+    event: 'payment.failed',
+    payload: {
+      payment: { entity: {
+        id: providerPaymentId,
+        order_id: providerOrderId,
+        amount: 14900,
+        currency: 'INR',
+        status,
+        notes: { carpingOrderId: orderId },
+      } },
+      order: { entity: {
+        id: providerOrderId,
+        receipt: orderId,
+        amount: 14900,
+        notes: { carpingOrderId: orderId },
+      } },
+    },
+  };
 }
 
 function razorpayCapturedPayload(orderId: string, providerOrderId: string, providerPaymentId: string, currency = 'INR') {
@@ -450,6 +474,83 @@ test('HTTP Razorpay webhook rejects missing raw request bytes', async () => {
   assert.equal(response.status, 400);
   const body = await response.json() as { error?: string };
   assert.match(body.error || '', /Raw webhook body is unavailable/);
+});
+
+test('HTTP Razorpay webhook rejects an invalid signature for a known order', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_bad_signature_${suffix}`;
+  const providerOrderId = `order_emulator_bad_signature_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+
+  const response = await postRazorpayWebhook(
+    razorpayCapturedPayload(orderId, providerOrderId, `pay_bad_signature_${suffix}`),
+    false,
+    'invalid-test-signature'
+  );
+  assert.equal(response.status, 400);
+  const savedOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(savedOrder.data()?.paymentStatus, 'pending');
+});
+
+test('HTTP Razorpay webhook rejects an unknown CarPing order', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_missing_${suffix}`;
+  const providerOrderId = `order_emulator_missing_${suffix}`;
+  const response = await postRazorpayWebhook(
+    razorpayCapturedPayload(orderId, providerOrderId, `pay_missing_${suffix}`)
+  );
+  assert.equal(response.status, 404);
+  assert.equal((await db.doc(`orders/${orderId}`).get()).exists, false);
+  assert.equal((await db.doc(`payments/rp_pay_missing_${suffix}`).get()).exists, false);
+});
+
+test('HTTP Razorpay failed webhook records only a matching failed payment without changing order status', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_failed_${suffix}`;
+  const providerOrderId = `order_emulator_failed_${suffix}`;
+  const providerPaymentId = `pay_emulator_failed_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+
+  const response = await postRazorpayWebhook(
+    razorpayFailedPayload(orderId, providerOrderId, providerPaymentId)
+  );
+  assert.equal(response.status, 200, await response.text());
+  const savedOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(savedOrder.data()?.paymentStatus, 'pending');
+  const failedPayment = await db.doc(`payments/rp_fail_${providerPaymentId}`).get();
+  assert.equal(failedPayment.exists, true);
+  assert.equal(failedPayment.data()?.status, 'failed');
+  assert.equal(failedPayment.data()?.providerOrderId, providerOrderId);
+});
+
+test('HTTP Razorpay failed webhook rejects a mismatched provider order ID', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_failed_mismatch_${suffix}`;
+  const providerOrderId = `order_emulator_failed_mismatch_${suffix}`;
+  const providerPaymentId = `pay_emulator_failed_mismatch_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+
+  const response = await postRazorpayWebhook(
+    razorpayFailedPayload(orderId, `order_wrong_${suffix}`, providerPaymentId)
+  );
+  assert.equal(response.status, 400);
+  assert.equal((await db.doc(`payments/rp_fail_${providerPaymentId}`).get()).exists, false);
+  assert.equal((await db.doc(`orders/${orderId}`).get()).data()?.paymentStatus, 'pending');
+});
+
+test('HTTP Razorpay failed webhook rejects a payment entity with a non-failed status', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_failed_status_${suffix}`;
+  const providerOrderId = `order_emulator_failed_status_${suffix}`;
+  const providerPaymentId = `pay_emulator_failed_status_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+
+  const response = await postRazorpayWebhook(
+    razorpayFailedPayload(orderId, providerOrderId, providerPaymentId, 'captured')
+  );
+  assert.equal(response.status, 400);
+  assert.equal((await db.doc(`payments/rp_fail_${providerPaymentId}`).get()).exists, false);
+  assert.equal((await db.doc(`orders/${orderId}`).get()).data()?.paymentStatus, 'pending');
 });
 
 test('HTTP Cashfree webhook rejects missing raw request bytes', async () => {
