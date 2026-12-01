@@ -1,0 +1,11 @@
+
+{
+  "projectId": "carping-staging",
+  "appId": "1:536827613264:web:399662c332e9c29a190155",
+  "apiKey": "AIzaSyB0g0m-Y6wTkk8bnYTuoDA3Ak5tIQyag5A",
+  "authDomain": "carping-staging.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "carping-staging.firebasestorage.app",
+  "messagingSenderId": "536827613264",
+  "measurementId": "G-RESCEH1N4Z"
+}

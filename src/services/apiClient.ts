@@ -17,11 +17,35 @@ export function normalizeApiBaseUrl(rawUrl: string): string {
   return withoutTrailingApi;
 }
 
+const IS_STAGING =
+  typeof import.meta !== 'undefined' &&
+  (
+    import.meta.env?.MODE === 'staging' ||
+    String(import.meta.env?.VITE_CARPING_ENV || '').trim().toLowerCase() === 'staging'
+  );
+
 const RESOLVED_API_ORIGIN = normalizeApiBaseUrl(RAW_CONFIGURED_API_BASE);
 
 const DEFAULT_PRODUCTION_API_ORIGIN = 'https://api.carping.learncraft.in';
 
+if (IS_STAGING) {
+  if (!RESOLVED_API_ORIGIN) {
+    throw new Error(
+      '[CarPing Security] Staging requires VITE_API_BASE_URL to point to the staging backend. API requests are blocked.'
+    );
+  }
+
+  if (new URL(RESOLVED_API_ORIGIN).hostname.toLowerCase() === 'api.carping.learncraft.in') {
+    throw new Error(
+      '[CarPing Security] Staging must not use the production CarPing API hostname.'
+    );
+  }
+}
+
 function inferRuntimeApiOrigin(): string {
+  if (IS_STAGING) {
+    return RESOLVED_API_ORIGIN;
+  }
   if (RESOLVED_API_ORIGIN) {
     return RESOLVED_API_ORIGIN;
   }
@@ -52,10 +76,16 @@ export function normalizeApiPath(path: string): string {
 
 export function getApiOrigin(): string {
   const inferred = inferRuntimeApiOrigin();
+  if (IS_STAGING && !inferred) {
+    throw new Error(
+      '[CarPing Security] Staging API origin is not configured. API requests are blocked.'
+    );
+  }
   return inferred || 'http://localhost:3000';
 }
 
 export function getConfiguredApiOriginOrEmpty(): string {
+  if (IS_STAGING) return RESOLVED_API_ORIGIN;
   if (RESOLVED_API_ORIGIN) return RESOLVED_API_ORIGIN;
   if (typeof window !== 'undefined' && window.location) {
     const host = window.location.hostname.toLowerCase();
@@ -71,6 +101,11 @@ export function getConfiguredApiOriginOrEmpty(): string {
 
 export function buildApiUrl(path: string): string {
   const normalizedPath = normalizeApiPath(path);
+  if (IS_STAGING && !RESOLVED_API_ORIGIN) {
+    throw new Error(
+      '[CarPing Security] Staging API origin is not configured. API requests are blocked.'
+    );
+  }
   if (RESOLVED_API_ORIGIN) {
     return `${RESOLVED_API_ORIGIN}${normalizedPath}`;
   }
@@ -89,6 +124,11 @@ export function buildApiUrl(path: string): string {
 export function buildBackendEndpointUrl(path: string): string {
   const normalizedPath = normalizeApiPath(path);
   const origin = getConfiguredApiOriginOrEmpty();
+  if (IS_STAGING && !origin) {
+    throw new Error(
+      '[CarPing Security] Staging API origin is not configured. Backend requests are blocked.'
+    );
+  }
   return origin ? `${origin}${normalizedPath}` : normalizedPath;
 }
 

@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import { getAdminDb } from '../configuration/firebaseConfig.ts';
 import {
   SERVER_TIMESTAMP_SENTINEL,
   commitWrites,
   getDocByPath,
+  listCollectionByPath,
 } from '../repositories/firestoreBridge.ts';
 import { sanitizeText } from './securityService.ts';
 import type {
@@ -195,11 +197,37 @@ export interface StoredGatewayEntry {
   webhookSecret: string;
   secondaryName: string;
   merchantCode: string;
+  credentialOverride?: 'none' | 'configured' | 'cleared';
+  credentialVersion?: string;
   updatedAt?: string;
   updatedBy?: string;
 }
 
 export type StoredGatewayMap = Record<PaymentGatewayId, StoredGatewayEntry>;
+
+export type ActiveGatewayResolution =
+  | { status: 'resolved'; gatewayId: PaymentGatewayId }
+  | { status: 'none' }
+  | { status: 'ambiguous'; gatewayIds: PaymentGatewayId[] };
+
+export function resolveActiveGateway(params: {
+  configuredActiveGatewayId?: unknown;
+  gatewayEntries?: Partial<Record<PaymentGatewayId, { enabled?: unknown }>>;
+}): ActiveGatewayResolution {
+  const explicit = params.configuredActiveGatewayId;
+  if (typeof explicit === 'string' && explicit in PAYMENT_GATEWAY_META) {
+    return { status: 'resolved', gatewayId: explicit as PaymentGatewayId };
+  }
+
+  const enabledIds = (Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]).filter(
+    (gatewayId) => params.gatewayEntries?.[gatewayId]?.enabled === true
+  );
+  if (enabledIds.length === 1) {
+    return { status: 'resolved', gatewayId: enabledIds[0] };
+  }
+  if (enabledIds.length === 0) return { status: 'none' };
+  return { status: 'ambiguous', gatewayIds: enabledIds };
+}
 
 let cachedFlags: FeatureFlagsConfig | null = null;
 let cachedFlagsAt = 0;
@@ -225,6 +253,10 @@ export function maskSecret(value: string): string {
   if (!clean) return '';
   if (clean.length <= 4) return '••••';
   return `••••••••${clean.slice(-4)}`;
+}
+
+export function isSuperAdminRole(role: unknown): boolean {
+  return role === 'super_admin' || role === 'superadmin';
 }
 
 export async function getFeatureFlags(idToken?: string): Promise<FeatureFlagsConfig> {
@@ -386,24 +418,36 @@ export async function getRuntimePaymentGateways(
     const memEntry = memoryFallbackSecrets?.[id];
 
     const primaryId =
-      sanitizeText(sEntry.primaryId, 160) ||
-      sanitizeText(memEntry?.primaryId, 160) ||
-      sanitizeText(
-        (pEntry.publicConfig as Record<string, unknown> | undefined)?.keyId ||
-          (pEntry.publicConfig as Record<string, unknown> | undefined)?.upiId,
-        160
-      ) ||
-      envDef.primaryId;
+      sEntry.credentialOverride === 'cleared'
+        ? ''
+        : sEntry.credentialOverride === 'configured'
+          ? sanitizeText(sEntry.primaryId, 160)
+          : sanitizeText(sEntry.primaryId, 160) ||
+            sanitizeText(memEntry?.primaryId, 160) ||
+            sanitizeText(
+              (pEntry.publicConfig as Record<string, unknown> | undefined)?.keyId ||
+                (pEntry.publicConfig as Record<string, unknown> | undefined)?.upiId,
+              160
+            ) ||
+            envDef.primaryId;
 
     const secretKey =
-      sanitizeText(sEntry.secretKey, 240) ||
-      sanitizeText(memEntry?.secretKey, 240) ||
-      envDef.secretKey;
+      sEntry.credentialOverride === 'cleared'
+        ? ''
+        : sEntry.credentialOverride === 'configured'
+          ? sanitizeText(sEntry.secretKey, 240)
+          : sanitizeText(sEntry.secretKey, 240) ||
+            sanitizeText(memEntry?.secretKey, 240) ||
+            envDef.secretKey;
 
     const webhookSecret =
-      sanitizeText(sEntry.webhookSecret, 240) ||
-      sanitizeText(memEntry?.webhookSecret, 240) ||
-      envDef.webhookSecret;
+      sEntry.credentialOverride === 'cleared'
+        ? ''
+        : sEntry.credentialOverride === 'configured'
+          ? sanitizeText(sEntry.webhookSecret, 240)
+          : sanitizeText(sEntry.webhookSecret, 240) ||
+            sanitizeText(memEntry?.webhookSecret, 240) ||
+            envDef.webhookSecret;
 
     const secondaryName =
       sanitizeText(sEntry.secondaryName, 120) ||
@@ -444,6 +488,25 @@ export async function getRuntimePaymentGateways(
       webhookSecret,
       secondaryName,
       merchantCode,
+      credentialOverride:
+        sEntry.credentialOverride === 'cleared'
+          ? 'cleared'
+          : sEntry.credentialOverride === 'configured'
+            ? 'configured'
+            : 'none',
+      credentialVersion:
+        typeof sEntry.credentialVersionId === 'string'
+          ? sEntry.credentialVersionId
+          : typeof sEntry.credentialVersion === 'string'
+            ? sEntry.credentialVersion
+          : createCredentialVersionId(id, {
+              primaryId,
+              secretKey,
+              webhookSecret,
+              secondaryName,
+              merchantCode,
+              mode,
+            }),
       updatedAt:
         typeof sEntry.updatedAt === 'string'
           ? sEntry.updatedAt
@@ -464,6 +527,30 @@ export async function getRuntimePaymentGateways(
   return out;
 }
 
+export async function resolveRuntimeActiveGateway(
+  idToken?: string
+): Promise<ActiveGatewayResolution> {
+  try {
+    const [secretDoc, publicDoc, runtime] = await Promise.all([
+      getAdminDb()
+        ? getDocByPath('serverSecrets/payment_gateways')
+        : Promise.resolve(null),
+      getDocByPath('applicationSettings/payment_gateways', idToken),
+      getRuntimePaymentGateways(idToken),
+    ]);
+    const explicit =
+      secretDoc?.activeGatewayId ||
+      publicDoc?.activeGatewayId ||
+      undefined;
+    return resolveActiveGateway({
+      configuredActiveGatewayId: explicit,
+      gatewayEntries: runtime,
+    });
+  } catch {
+    return { status: 'none' };
+  }
+}
+
 export function isGatewayConfigured(entry: StoredGatewayEntry): boolean {
   if (entry.gatewayId === 'google_upi') {
     return Boolean(entry.primaryId && entry.primaryId.includes('@'));
@@ -471,37 +558,206 @@ export function isGatewayConfigured(entry: StoredGatewayEntry): boolean {
   return Boolean(entry.primaryId && entry.secretKey);
 }
 
+export function createCredentialVersionId(
+  gatewayId: PaymentGatewayId,
+  entry: Pick<
+    StoredGatewayEntry,
+    'primaryId' | 'secretKey' | 'webhookSecret' | 'secondaryName' | 'merchantCode' | 'mode'
+  >
+): string {
+  return crypto
+    .createHash('sha256')
+    .update(
+      `${gatewayId}|${entry.primaryId}|${entry.secretKey}|${entry.webhookSecret}|${entry.secondaryName}|${entry.merchantCode}|${entry.mode}`
+    )
+    .digest('hex')
+    .slice(0, 24);
+}
+
+export function isPendingPaymentOrder(order: Record<string, unknown>): boolean {
+  const paymentStatus = String(order.paymentStatus || 'pending');
+  const fulfilmentStatus = String(order.fulfilmentStatus || 'pending');
+  return (
+    paymentStatus === 'pending' ||
+    paymentStatus === 'authorized' ||
+    paymentStatus === 'processing' ||
+    ['pending', 'authorized', 'processing'].includes(fulfilmentStatus)
+  ) && paymentStatus !== 'paid' && paymentStatus !== 'failed' && paymentStatus !== 'refunded';
+}
+
+export async function findOrdersDependingOnCredentialVersion(
+  gatewayId: PaymentGatewayId,
+  credentialVersionId: string,
+  idToken?: string
+): Promise<Array<Record<string, unknown>>> {
+  const orders = await listCollectionByPath('orders', idToken);
+  return orders.filter(
+    (order) =>
+      isPendingPaymentOrder(order) &&
+      String(order.paymentGatewayId || order.selectedGateway || '') === gatewayId &&
+      (
+        String(order.credentialVersionId || order.credentialVersion || '') === credentialVersionId ||
+        !String(order.credentialVersionId || order.credentialVersion || '')
+      )
+  );
+}
+
+export async function getCredentialsForOrder(
+  gatewayId: PaymentGatewayId,
+  credentialVersionId: string | undefined,
+  idToken?: string
+): Promise<StoredGatewayEntry | null> {
+  if (!credentialVersionId) return null;
+  const secretDoc = getAdminDb()
+    ? await getDocByPath('serverSecrets/payment_gateways')
+    : await getDocByPath('serverSecrets/payment_gateways', idToken);
+  const versions =
+    secretDoc?.credentialVersions &&
+    typeof secretDoc.credentialVersions === 'object'
+      ? (secretDoc.credentialVersions as Record<string, Record<string, unknown>>)
+      : {};
+  const gatewayVersions =
+    versions[gatewayId] && typeof versions[gatewayId] === 'object'
+      ? versions[gatewayId]
+      : {};
+  const stored = gatewayVersions[credentialVersionId];
+  if (!stored || typeof stored !== 'object') return null;
+  const storedEntry = stored as Record<string, unknown>;
+  return {
+    gatewayId,
+    enabled: storedEntry.enabled !== false,
+    mode: storedEntry.mode === 'live' ? 'live' : 'sandbox',
+    primaryId: sanitizeText(storedEntry.primaryId, 160),
+    secretKey: sanitizeText(storedEntry.secretKey, 240),
+    webhookSecret: sanitizeText(storedEntry.webhookSecret, 240),
+    secondaryName: sanitizeText(storedEntry.secondaryName, 120),
+    merchantCode: sanitizeText(storedEntry.merchantCode, 20),
+    credentialVersion: credentialVersionId,
+  };
+}
+
+export async function ensureCredentialVersionPersisted(params: {
+  gatewayId: PaymentGatewayId;
+  entry: StoredGatewayEntry;
+  idToken?: string;
+}): Promise<string> {
+  const { gatewayId, entry, idToken } = params;
+  if (!isGatewayConfigured(entry)) {
+    throw new Error(
+      `${PAYMENT_GATEWAY_META[gatewayId].name} credentials are not configured.`
+    );
+  }
+  const versionId = createCredentialVersionId(gatewayId, entry);
+  const secretDoc = getAdminDb()
+    ? await getDocByPath('serverSecrets/payment_gateways')
+    : await getDocByPath('serverSecrets/payment_gateways', idToken);
+  const existingVersions =
+    secretDoc?.credentialVersions &&
+    typeof secretDoc.credentialVersions === 'object'
+      ? (secretDoc.credentialVersions as Record<string, Record<string, unknown>>)
+      : {};
+  const gatewayVersions =
+    existingVersions[gatewayId] &&
+    typeof existingVersions[gatewayId] === 'object'
+      ? existingVersions[gatewayId]
+      : {};
+  const existing = gatewayVersions[versionId];
+  if (existing && typeof existing === 'object') {
+    const exact = existing as Record<string, unknown>;
+    if (
+      exact.gatewayId === gatewayId &&
+      exact.mode === entry.mode &&
+      exact.primaryId === entry.primaryId &&
+      exact.secretKey === entry.secretKey &&
+      exact.webhookSecret === entry.webhookSecret
+    ) {
+      return versionId;
+    }
+  }
+
+  const nextVersions: Record<string, Record<string, unknown>> =
+    JSON.parse(JSON.stringify(existingVersions));
+  nextVersions[gatewayId] = nextVersions[gatewayId] || {};
+  nextVersions[gatewayId][versionId] = {
+    gatewayId,
+    enabled: entry.enabled,
+    mode: entry.mode,
+    primaryId: entry.primaryId,
+    secretKey: entry.secretKey,
+    webhookSecret: entry.webhookSecret,
+    secondaryName: entry.secondaryName,
+    merchantCode: entry.merchantCode,
+    createdAt: new Date().toISOString(),
+  };
+  try {
+    await commitWrites(
+      [
+        {
+          docPath: 'serverSecrets/payment_gateways',
+          data: {
+            secretId: 'payment_gateways',
+            credentialVersions: nextVersions,
+          },
+          mergeFields: ['credentialVersions'],
+        },
+      ],
+      getAdminDb() ? undefined : idToken
+    );
+  } catch (err) {
+    throw new Error(
+      `Unable to persist credential version ${versionId}: ${err instanceof Error ? err.message : 'persistence failed'}`
+    );
+  }
+
+  const persisted = await getCredentialsForOrder(gatewayId, versionId, idToken);
+  if (!persisted) {
+    throw new Error(
+      `Unable to verify persistence of credential version ${versionId}.`
+    );
+  }
+  return versionId;
+}
+
+
 export function buildPublicGatewayList(
-  map: StoredGatewayMap
+  map: StoredGatewayMap,
+  activeGatewayId?: PaymentGatewayId
 ): PublicPaymentGatewayInfo[] {
   return (Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]).map((id) => {
     const meta = PAYMENT_GATEWAY_META[id];
     const entry = map[id];
     const configured = isGatewayConfigured(entry);
+
+    let publicConfig: Record<string, string> = {};
+
+    if (id === 'razorpay' && configured && entry.primaryId) {
+      publicConfig = {
+        keyId: entry.primaryId,
+      };
+    } else if (id === 'google_upi') {
+      publicConfig = {
+        ...(entry.primaryId ? { upiId: entry.primaryId } : {}),
+        merchantName: entry.secondaryName || 'CarPing India',
+        merchantCode: entry.merchantCode || '5999',
+      };
+    }
+
     return {
       gatewayId: id,
       name: meta.name,
       tagline: meta.tagline,
-      enabled: entry.enabled,
+      enabled: activeGatewayId ? id === activeGatewayId : entry.enabled,
+      active: Boolean(activeGatewayId && id === activeGatewayId),
       mode: entry.mode,
       configured,
       supportsSdk: meta.supportsSdk,
-      publicConfig:
-        id === 'razorpay'
-          ? { keyId: configured ? entry.primaryId : undefined }
-          : id === 'google_upi'
-            ? {
-                upiId: entry.primaryId || undefined,
-                merchantName: entry.secondaryName || 'CarPing India',
-                merchantCode: entry.merchantCode || '5999',
-              }
-            : {},
+      publicConfig,
     };
   });
 }
-
 export function buildAdminGatewayList(
-  map: StoredGatewayMap
+  map: StoredGatewayMap,
+  activeGatewayId?: PaymentGatewayId
 ): AdminPaymentGatewayConfig[] {
   return (Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]).map((id) => {
     const meta = PAYMENT_GATEWAY_META[id];
@@ -513,6 +769,7 @@ export function buildAdminGatewayList(
       name: meta.name,
       tagline: meta.tagline,
       enabled: entry.enabled,
+      active: Boolean(activeGatewayId && id === activeGatewayId),
       mode: entry.mode,
       configured,
       idLabel: meta.idLabel,
@@ -544,31 +801,59 @@ export interface GatewayUpdateInput {
   clearSecretKey?: boolean;
   webhookSecret?: string;
   clearWebhookSecret?: boolean;
+  clearCredentials?: boolean;
   secondaryName?: string;
   merchantCode?: string;
 }
 
+export class PendingCredentialDependencyError extends Error {
+  orderIds: string[];
+  gatewayId: PaymentGatewayId;
+
+  constructor(gatewayId: PaymentGatewayId, orderIds: string[]) {
+    super(
+      `Credential changes for ${PAYMENT_GATEWAY_META[gatewayId].name} are blocked because pending orders still depend on the current credential version: ${orderIds.join(', ')}`
+    );
+    this.name = 'PendingCredentialDependencyError';
+    this.gatewayId = gatewayId;
+    this.orderIds = orderIds;
+  }
+}
+
 export async function savePaymentGatewayConfigs(params: {
   updates: GatewayUpdateInput[];
+  activeGatewayId?: PaymentGatewayId;
   actorUid: string;
+  auditId?: string;
+  previousActiveGatewayId?: PaymentGatewayId | null;
   idToken?: string;
 }): Promise<StoredGatewayMap> {
   const current = await getRuntimePaymentGateways(params.idToken);
   const next: StoredGatewayMap = { ...current };
   const nowIso = new Date().toISOString();
+  const secretDoc = getAdminDb()
+    ? await getDocByPath('serverSecrets/payment_gateways')
+    : await getDocByPath('serverSecrets/payment_gateways', params.idToken);
+  const existingVersions =
+    secretDoc?.credentialVersions &&
+    typeof secretDoc.credentialVersions === 'object'
+      ? (secretDoc.credentialVersions as Record<string, Record<string, unknown>>)
+      : {};
+  const retainedVersions: Record<string, Record<string, unknown>> =
+    JSON.parse(JSON.stringify(existingVersions));
 
   for (const upd of params.updates) {
     const id = upd.gatewayId;
     if (!(id in PAYMENT_GATEWAY_META)) continue;
     const prev = current[id];
 
-    const nextSecret = upd.clearSecretKey
+    const nextSecret = upd.clearCredentials || upd.clearSecretKey
       ? ''
       : typeof upd.secretKey === 'string' && upd.secretKey.trim()
         ? sanitizeText(upd.secretKey, 240)
         : prev.secretKey;
 
-    const nextWebhookSecret = upd.clearWebhookSecret
+    const nextWebhookSecret = upd.clearCredentials || upd.clearWebhookSecret
       ? ''
       : typeof upd.webhookSecret === 'string' && upd.webhookSecret.trim()
         ? sanitizeText(upd.webhookSecret, 240)
@@ -579,7 +864,9 @@ export async function savePaymentGatewayConfigs(params: {
       enabled: typeof upd.enabled === 'boolean' ? upd.enabled : prev.enabled,
       mode: upd.mode === 'live' ? 'live' : upd.mode === 'sandbox' ? 'sandbox' : prev.mode,
       primaryId:
-        typeof upd.primaryId === 'string'
+        upd.clearCredentials
+          ? ''
+          : typeof upd.primaryId === 'string'
           ? sanitizeText(upd.primaryId, 160)
           : prev.primaryId,
       secretKey: nextSecret,
@@ -589,17 +876,141 @@ export async function savePaymentGatewayConfigs(params: {
           ? sanitizeText(upd.secondaryName, 120)
           : prev.secondaryName,
       merchantCode:
-        typeof upd.merchantCode === 'string'
+        upd.clearCredentials
+          ? ''
+          : typeof upd.merchantCode === 'string'
           ? sanitizeText(upd.merchantCode, 20)
           : prev.merchantCode,
+      credentialOverride:
+        upd.clearCredentials || upd.clearSecretKey
+          ? 'cleared'
+          : 'configured',
+      credentialVersion: prev.credentialVersion,
       updatedAt: nowIso,
       updatedBy: params.actorUid,
     };
+
+    const sensitiveCredentialChanged =
+      upd.clearCredentials === true ||
+      (typeof upd.primaryId === 'string' &&
+        sanitizeText(upd.primaryId, 160) !== prev.primaryId) ||
+      (typeof upd.secretKey === 'string' &&
+        sanitizeText(upd.secretKey, 240) !== prev.secretKey) ||
+      upd.clearSecretKey === true ||
+      (typeof upd.webhookSecret === 'string' &&
+        sanitizeText(upd.webhookSecret, 240) !== prev.webhookSecret) ||
+      upd.clearWebhookSecret === true ||
+      (typeof upd.secondaryName === 'string' &&
+        sanitizeText(upd.secondaryName, 120) !== prev.secondaryName) ||
+      (typeof upd.merchantCode === 'string' &&
+        sanitizeText(upd.merchantCode, 20) !== prev.merchantCode);
+    const configurationChanged =
+      sensitiveCredentialChanged ||
+      (upd.mode === 'live' || upd.mode === 'sandbox') && upd.mode !== prev.mode;
+
+    if (configurationChanged) {
+      const oldVersionId =
+        prev.credentialVersion ||
+        createCredentialVersionId(id, prev);
+      const pendingOrders = sensitiveCredentialChanged
+        ? await findOrdersDependingOnCredentialVersion(
+            id,
+            oldVersionId,
+            params.idToken
+          )
+        : [];
+      if (pendingOrders.length > 0) {
+        throw new PendingCredentialDependencyError(
+          id,
+          pendingOrders
+            .map((order) => String(order.orderId || ''))
+            .filter(Boolean)
+        );
+      }
+
+      retainedVersions[id] = retainedVersions[id] || {};
+      retainedVersions[id][oldVersionId] = {
+        gatewayId: id,
+        enabled: prev.enabled,
+        mode: prev.mode,
+        primaryId: prev.primaryId,
+        secretKey: prev.secretKey,
+        webhookSecret: prev.webhookSecret,
+        secondaryName: prev.secondaryName,
+        merchantCode: prev.merchantCode,
+        retainedAt: nowIso,
+      };
+
+      const newVersionId = createCredentialVersionId(id, next[id]);
+      retainedVersions[id][newVersionId] = {
+        gatewayId: id,
+        enabled: next[id].enabled,
+        mode: next[id].mode,
+        primaryId: next[id].primaryId,
+        secretKey: next[id].secretKey,
+        webhookSecret: next[id].webhookSecret,
+        secondaryName: next[id].secondaryName,
+        merchantCode: next[id].merchantCode,
+        createdAt: nowIso,
+      };
+      next[id].credentialVersion = newVersionId;
+    }
+  }
+
+  for (const gatewayId of Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]) {
+    const gateway = next[gatewayId];
+    const versionId =
+      gateway.credentialVersion ||
+      createCredentialVersionId(gatewayId, gateway);
+    gateway.credentialVersion = versionId;
+    retainedVersions[gatewayId] = retainedVersions[gatewayId] || {};
+    if (!retainedVersions[gatewayId][versionId]) {
+      retainedVersions[gatewayId][versionId] = {
+        gatewayId,
+        enabled: gateway.enabled,
+        mode: gateway.mode,
+        primaryId: gateway.primaryId,
+        secretKey: gateway.secretKey,
+        webhookSecret: gateway.webhookSecret,
+        secondaryName: gateway.secondaryName,
+        merchantCode: gateway.merchantCode,
+        createdAt: nowIso,
+      };
+    }
+  }
+
+  const activeResolution = await resolveRuntimeActiveGateway(params.idToken);
+  const currentActiveGatewayId =
+    activeResolution.status === 'resolved' ? activeResolution.gatewayId : undefined;
+  const nextActiveGatewayId = params.activeGatewayId || currentActiveGatewayId;
+  if (
+    currentActiveGatewayId &&
+    params.updates.some(
+      (upd) =>
+        upd.gatewayId === currentActiveGatewayId &&
+        (upd.clearCredentials === true ||
+          upd.clearSecretKey === true ||
+          (typeof upd.primaryId === 'string' &&
+            sanitizeText(upd.primaryId, 160) === ''))
+    ) &&
+    !params.activeGatewayId
+  ) {
+    throw new Error(
+      'The active payment gateway cannot be cleared without selecting another configured gateway in the same operation.'
+    );
+  }
+  if (
+    params.activeGatewayId &&
+    (!isGatewayConfigured(next[params.activeGatewayId]))
+  ) {
+    throw new Error(
+      `${PAYMENT_GATEWAY_META[params.activeGatewayId].name} does not have valid credentials configured.`
+    );
   }
 
   // Persist non-secret summary to applicationSettings/payment_gateways
   const publicGatewaysRecord: Record<string, unknown> = {};
-  for (const pub of buildPublicGatewayList(next)) {
+  for (const pub of buildPublicGatewayList(next, nextActiveGatewayId)) {
     publicGatewaysRecord[pub.gatewayId] = {
       ...pub,
       updatedAt: next[pub.gatewayId].updatedAt || nowIso,
@@ -612,18 +1023,91 @@ export async function savePaymentGatewayConfigs(params: {
       data: {
         settingsId: 'payment_gateways',
         gateways: publicGatewaysRecord,
+        activeGatewayId: nextActiveGatewayId || null,
         updatedBy: params.actorUid,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       },
     },
   ];
 
+  if (params.auditId) {
+    const previousActiveGatewayId = params.previousActiveGatewayId || null;
+    const newActiveGatewayId = nextActiveGatewayId || null;
+    const updatedGateways = params.updates.map((update) => {
+      const before = current[update.gatewayId];
+      const after = next[update.gatewayId];
+      const beforeSecret = before?.secretKey || '';
+      const afterSecret = after?.secretKey || '';
+      const beforeWebhookSecret = before?.webhookSecret || '';
+      const afterWebhookSecret = after?.webhookSecret || '';
+      return {
+        gatewayId: update.gatewayId,
+        primaryIdChanged: (before?.primaryId || '') !== (after?.primaryId || ''),
+        secretKeyChanged: beforeSecret !== afterSecret,
+        secretKeyCleared: Boolean(beforeSecret) && !afterSecret,
+        webhookSecretChanged: beforeWebhookSecret !== afterWebhookSecret,
+        webhookSecretCleared: Boolean(beforeWebhookSecret) && !afterWebhookSecret,
+        modeChanged: before?.mode !== after?.mode,
+        activeGatewayChanged: previousActiveGatewayId !== newActiveGatewayId,
+      };
+    });
+    writes.push(
+      {
+        docPath: `auditLogs/${params.auditId}`,
+        data: {
+          auditId: params.auditId,
+          actorId: params.actorUid,
+          actorRole: 'super_admin',
+          action: 'ADMIN_PAYMENT_GATEWAYS_UPDATED',
+          entityType: 'paymentGateways',
+          entityId: 'payment_gateways',
+          details: { previousActiveGatewayId, newActiveGatewayId, updatedGateways },
+          timestamp: SERVER_TIMESTAMP_SENTINEL,
+        },
+      },
+      {
+        docPath: `auditOutbox/${params.auditId}`,
+        data: {
+          auditId: params.auditId,
+          status: 'pending',
+          action: 'ADMIN_PAYMENT_GATEWAYS_UPDATED',
+          payload: {
+            actorId: params.actorUid,
+            actorRole: 'super_admin',
+            gatewayUpdates: params.updates.map((update) => update.gatewayId),
+            previousActiveGatewayId,
+            newActiveGatewayId,
+          },
+          timestamp: SERVER_TIMESTAMP_SENTINEL,
+        },
+      }
+    );
+  }
+
   if (getAdminDb()) {
+    const privateGatewayMap: Record<string, unknown> = {};
+
+    for (const gatewayId of Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]) {
+      const gatewayEntry = next[gatewayId];
+
+      const privateEntry = {
+        ...gatewayEntry,
+        credentialVersionId: gatewayEntry.credentialVersion,
+      };
+
+      privateGatewayMap[gatewayId] = Object.fromEntries(
+        Object.entries(privateEntry).filter(
+          ([, value]) => value !== undefined
+        )
+      );
+    }
     writes.push({
       docPath: 'serverSecrets/payment_gateways',
       data: {
         secretId: 'payment_gateways',
-        gateways: next,
+        gateways: privateGatewayMap,
+        credentialVersions: retainedVersions,
+        activeGatewayId: nextActiveGatewayId || null,
         updatedBy: params.actorUid,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       },

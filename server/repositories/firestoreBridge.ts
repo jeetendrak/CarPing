@@ -1,12 +1,29 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import {
-  SINGLE_FIRESTORE_DATABASE_ID,
+  ACTIVE_FIRESTORE_DATABASE_ID,
   firebaseConfig,
   getAdminDb,
 } from '../configuration/firebaseConfig.ts';
 
 export const SERVER_TIMESTAMP_SENTINEL = '__CARPING_SERVER_TIMESTAMP__';
 export const DELETE_FIELD_SENTINEL = '__CARPING_DELETE_FIELD__';
+
+/**
+ * Fail closed when the Firestore emulator is configured but the Admin SDK
+ * is unavailable. Never allow local emulator tests to fall back to the
+ * production Firestore REST API.
+ */
+function assertNoProductionRestFallback(): void {
+  const emulatorHost = (process.env.FIRESTORE_EMULATOR_HOST || '').trim();
+
+  if (emulatorHost) {
+    throw new Error(
+      '[CarPing Security] FIRESTORE_EMULATOR_HOST is configured, but the ' +
+        'Firebase Admin SDK is unavailable. Production Firestore REST ' +
+        'fallback is blocked. Check the local emulator and Admin SDK setup.'
+    );
+  }
+}
 
 interface FirestoreRestValue {
   stringValue?: string;
@@ -27,7 +44,7 @@ interface FirestoreRestDocument {
 }
 
 function getBaseUrl(): string {
-  return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents`;
+  return `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${ACTIVE_FIRESTORE_DATABASE_ID}/documents`;
 }
 
 function toRestValue(val: unknown): FirestoreRestValue {
@@ -127,6 +144,7 @@ export async function getDocByPath(
   idToken?: string
 ): Promise<Record<string, unknown> | null> {
   const adminDb = getAdminDb();
+  if (!adminDb) assertNoProductionRestFallback();
   if (adminDb) {
     const snap = await adminDb.doc(docPath).get();
     return snap.exists ? (snap.data() as Record<string, unknown>) : null;
@@ -150,6 +168,7 @@ export async function listCollectionByPath(
   idToken?: string
 ): Promise<Array<Record<string, unknown>>> {
   const adminDb = getAdminDb();
+  if (!adminDb) assertNoProductionRestFallback();
   if (adminDb) {
     const snap = await adminDb.collection(collectionPath).get();
     return snap.docs.map((d) => d.data() as Record<string, unknown>);
@@ -187,6 +206,7 @@ export async function queryCollectionEqual(
   idToken?: string
 ): Promise<Array<Record<string, unknown>>> {
   const adminDb = getAdminDb();
+  if (!adminDb) assertNoProductionRestFallback();
   if (adminDb) {
     const snap = await adminDb.collection(collectionPath).where(fieldPath, '==', value).get();
     return snap.docs.map((d) => d.data() as Record<string, unknown>);
@@ -194,7 +214,7 @@ export async function queryCollectionEqual(
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
-  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${ACTIVE_FIRESTORE_DATABASE_ID}/documents:runQuery?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
   const res = await fetch(url, {
     method: 'POST',
     headers,
@@ -225,6 +245,7 @@ export async function deleteDocByPath(
   idToken?: string
 ): Promise<void> {
   const adminDb = getAdminDb();
+  if (!adminDb) assertNoProductionRestFallback();
   if (adminDb) {
     await adminDb.doc(docPath).delete();
     return;
@@ -248,6 +269,7 @@ export async function commitWrites(
   if (writes.length === 0) return;
   const CHUNK_SIZE = 400;
   const adminDb = getAdminDb();
+  if (!adminDb) assertNoProductionRestFallback();
 
   for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
     const chunk = writes.slice(i, i + CHUNK_SIZE);
@@ -266,7 +288,7 @@ export async function commitWrites(
       continue;
     }
 
-    const docRoot = `projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents`;
+    const docRoot = `projects/${firebaseConfig.projectId}/databases/${ACTIVE_FIRESTORE_DATABASE_ID}/documents`;
     const restWrites = chunk.map((w) => {
       const { fields, fieldTransforms } = encodeDocFieldsAndTransforms(w.data);
       const writeObj: Record<string, unknown> = {
@@ -286,7 +308,7 @@ export async function commitWrites(
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (idToken) headers.Authorization = `Bearer ${idToken}`;
-    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${SINGLE_FIRESTORE_DATABASE_ID}/documents:commit?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${ACTIVE_FIRESTORE_DATABASE_ID}/documents:commit?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
     const res = await fetch(url, {
       method: 'POST',
       headers,

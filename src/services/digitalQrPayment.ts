@@ -61,6 +61,7 @@ export interface CheckoutOrderResponse {
     mode: 'sandbox' | 'live';
     accessKey: string | null;
     paymentUrl: string | null;
+    txnId?: string | null;
   } | null;
   googleUpi?: {
     configured: boolean;
@@ -84,6 +85,72 @@ export interface VerifiedPaymentResult {
     publicToken: string;
     activationPinFormatted?: string;
   }>;
+}
+
+export interface PendingReconciliationResult {
+  pendingReconciliation: true;
+  orderId: string;
+  provider: 'google_upi';
+  message: string;
+}
+
+export type GatewayPaymentResult =
+  | { type: 'paid'; result: VerifiedPaymentResult }
+  | { type: 'pending_reconciliation'; result: PendingReconciliationResult };
+
+export function normalizeGatewayVerificationResponse(params: {
+  httpOk: boolean;
+  expectedOrderId: string;
+  invoiceNumber?: string;
+  totalAmount?: number;
+  data: {
+    success?: boolean;
+    pendingReconciliation?: boolean;
+    orderId?: string;
+    paymentId?: string;
+    provider?: string;
+    provisionedTags?: VerifiedPaymentResult['provisionedTags'];
+    error?: string;
+  };
+}): GatewayPaymentResult {
+  if (!params.httpOk) {
+    throw new Error(params.data.error || 'Payment verification failed.');
+  }
+
+  const expectedOrderId = String(params.expectedOrderId || '').trim();
+  if (!expectedOrderId || params.data.orderId !== expectedOrderId) {
+    throw new Error('Payment verification response order ID does not match the requested order.');
+  }
+
+  if (params.data.pendingReconciliation === true) {
+    return {
+      type: 'pending_reconciliation',
+      result: {
+        pendingReconciliation: true,
+        orderId: expectedOrderId,
+        provider: 'google_upi',
+        message:
+          params.data.error ||
+          'Payment reference submitted. Your payment is awaiting Super Admin verification.',
+      },
+    };
+  }
+
+  if (params.data.success !== true) {
+    throw new Error(params.data.error || 'Missing successful payment verification result.');
+  }
+
+  return {
+    type: 'paid',
+    result: {
+      orderId: expectedOrderId,
+      invoiceNumber: params.invoiceNumber || expectedOrderId,
+      totalAmount: params.totalAmount || 0,
+      provider: params.data.provider || 'verified',
+      paymentId: params.data.paymentId,
+      provisionedTags: params.data.provisionedTags || [],
+    },
+  };
 }
 
 let razorpaySdkPromise: Promise<boolean> | null = null;
@@ -169,7 +236,6 @@ export async function createGatewayOrder(params: {
     body: JSON.stringify({
       productId: params.productId,
       quantity: params.quantity,
-      gateway: params.gateway,
       ...(params.tagId ? { tagId: params.tagId } : {}),
       shippingDetails: {
         ...(params.shippingDetails || {}),
@@ -201,7 +267,7 @@ export async function verifyGatewayPayment(params: {
   invoiceNumber?: string;
   totalAmount?: number;
   getIdToken: () => Promise<string | null>;
-}): Promise<VerifiedPaymentResult> {
+}): Promise<GatewayPaymentResult> {
   const idToken = await params.getIdToken();
   if (!idToken) {
     throw new Error('Authentication session expired. Please sign in again.');
@@ -218,6 +284,7 @@ export async function verifyGatewayPayment(params: {
 
   let verifyData: {
     success?: boolean;
+    pendingReconciliation?: boolean;
     orderId?: string;
     paymentId?: string;
     provider?: string;
@@ -235,18 +302,13 @@ export async function verifyGatewayPayment(params: {
     throw err;
   }
 
-  if (!verifyRes.ok) {
-    throw new Error(verifyData.error || 'Payment verification failed.');
-  }
-
-  return {
-    orderId: verifyData.orderId || String(params.payload.orderId || ''),
-    invoiceNumber: params.invoiceNumber || String(params.payload.orderId || ''),
-    totalAmount: params.totalAmount || 0,
-    provider: verifyData.provider || String(params.payload.mode || 'verified'),
-    paymentId: verifyData.paymentId,
-    provisionedTags: verifyData.provisionedTags || [],
-  };
+  return normalizeGatewayVerificationResponse({
+    httpOk: verifyRes.ok,
+    expectedOrderId: String(params.payload.orderId || ''),
+    invoiceNumber: params.invoiceNumber,
+    totalAmount: params.totalAmount,
+    data: verifyData,
+  });
 }
 
 export async function runRazorpaySdkModal(params: {
@@ -257,15 +319,7 @@ export async function runRazorpaySdkModal(params: {
 }): Promise<VerifiedPaymentResult> {
   const { order, description, prefill, getIdToken } = params;
   if (!order.razorpay?.configured || !order.razorpay.keyId || !order.razorpay.orderId) {
-    if (!order.devTestCheckoutAvailable) {
-      throw new Error('Razorpay credentials are not configured on this server.');
-    }
-    return verifyGatewayPayment({
-      payload: { orderId: order.orderId, mode: 'dev_test' },
-      invoiceNumber: order.invoiceNumber,
-      totalAmount: order.totalAmount,
-      getIdToken,
-    });
+    throw new Error('Razorpay credentials are not configured on this server.');
   }
 
   const loaded = await loadRazorpaySdk();
@@ -302,7 +356,7 @@ export async function runRazorpaySdkModal(params: {
     rzp.open();
   });
 
-  return verifyGatewayPayment({
+  const result = await verifyGatewayPayment({
     payload: {
       orderId: order.orderId,
       mode: 'razorpay',
@@ -314,6 +368,8 @@ export async function runRazorpaySdkModal(params: {
     totalAmount: order.totalAmount,
     getIdToken,
   });
+  if (result.type !== 'paid') throw new Error(result.result.message);
+  return result.result;
 }
 
 export async function runCashfreeSdkModal(params: {
@@ -322,19 +378,7 @@ export async function runCashfreeSdkModal(params: {
 }): Promise<VerifiedPaymentResult> {
   const { order, getIdToken } = params;
   if (!order.cashfree?.configured || !order.cashfree.paymentSessionId) {
-    if (!order.devTestCheckoutAvailable) {
-      throw new Error('Cashfree credentials are not configured on this server.');
-    }
-    return verifyGatewayPayment({
-      payload: {
-        orderId: order.orderId,
-        mode: 'cashfree',
-        cashfreeOrderId: order.orderId,
-      },
-      invoiceNumber: order.invoiceNumber,
-      totalAmount: order.totalAmount,
-      getIdToken,
-    });
+    throw new Error('Cashfree credentials are not configured on this server.');
   }
 
   const loaded = await loadCashfreeSdk();
@@ -354,7 +398,7 @@ export async function runCashfreeSdkModal(params: {
     throw new Error(cfResult.error.message || 'Cashfree payment cancelled or failed.');
   }
 
-  return verifyGatewayPayment({
+  const result = await verifyGatewayPayment({
     payload: {
       orderId: order.orderId,
       mode: 'cashfree',
@@ -364,6 +408,8 @@ export async function runCashfreeSdkModal(params: {
     totalAmount: order.totalAmount,
     getIdToken,
   });
+  if (result.type !== 'paid') throw new Error(result.result.message);
+  return result.result;
 }
 
 export async function payForDigitalQrTag(params: {
