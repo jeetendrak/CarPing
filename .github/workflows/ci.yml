@@ -42,8 +42,7 @@ jobs:
           java-version: '21'
 
       - name: Run Firestore emulator HTTP integration tests
-        run: npx --yes firebase-tools@15.37.0 emulators:exec --only firestore --project demo-carping-phase2 --config firebase.emulator.json "npm run test:firestore:integration"
-
+        run: npx --yes firebase-tools@15.37.0 emulators:exec --only firestore,auth --project demo-carping-phase2 --config firebase.emulator.json "npm run test:firestore:integration"
       - name: Run TypeScript check
         run: npm run lint
 
