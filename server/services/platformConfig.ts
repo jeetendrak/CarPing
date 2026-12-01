@@ -718,6 +718,7 @@ export async function ensureCredentialVersionPersisted(params: {
   return versionId;
 }
 
+
 export function buildPublicGatewayList(
   map: StoredGatewayMap,
   activeGatewayId?: PaymentGatewayId
@@ -726,6 +727,21 @@ export function buildPublicGatewayList(
     const meta = PAYMENT_GATEWAY_META[id];
     const entry = map[id];
     const configured = isGatewayConfigured(entry);
+
+    let publicConfig: Record<string, string> = {};
+
+    if (id === 'razorpay' && configured && entry.primaryId) {
+      publicConfig = {
+        keyId: entry.primaryId,
+      };
+    } else if (id === 'google_upi') {
+      publicConfig = {
+        ...(entry.primaryId ? { upiId: entry.primaryId } : {}),
+        merchantName: entry.secondaryName || 'CarPing India',
+        merchantCode: entry.merchantCode || '5999',
+      };
+    }
+
     return {
       gatewayId: id,
       name: meta.name,
@@ -735,20 +751,10 @@ export function buildPublicGatewayList(
       mode: entry.mode,
       configured,
       supportsSdk: meta.supportsSdk,
-      publicConfig:
-        id === 'razorpay'
-          ? { keyId: configured ? entry.primaryId : undefined }
-          : id === 'google_upi'
-            ? {
-                upiId: entry.primaryId || undefined,
-                merchantName: entry.secondaryName || 'CarPing India',
-                merchantCode: entry.merchantCode || '5999',
-              }
-            : {},
+      publicConfig,
     };
   });
 }
-
 export function buildAdminGatewayList(
   map: StoredGatewayMap,
   activeGatewayId?: PaymentGatewayId
