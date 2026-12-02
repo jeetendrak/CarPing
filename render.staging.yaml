@@ -16,7 +16,7 @@ services:
       - key: APP_URL
         value: https://carping-staging.vercel.app
       - key: CORS_ALLOWED_ORIGINS
-        value: https://carping-staging.vercel.app
+        value: https://carping-staging.vercel.app,https://carping-staging-3v545erfi-jeet-aed7.vercel.app
       - key: FIREBASE_SERVICE_ACCOUNT_KEY
         sync: false
       - key: CARPING_PIN_PEPPER

@@ -6,7 +6,7 @@ import {
   isUsingDefaultPinPepper,
   validateActivationPinPepperConfiguration,
 } from './server/services/securityService.ts';
-import { buildAllowedOrigins } from './server/services/corsOrigins.ts';
+import { buildAllowedOrigins, createCorsMiddleware } from './server/services/corsOrigins.ts';
 
 async function startServer() {
   const app = express();
@@ -25,41 +25,7 @@ async function startServer() {
   app.disable('x-powered-by');
 
   // Strict CORS registered BEFORE API routes
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const requestOrigin = req.headers.origin;
-    res.setHeader('Vary', 'Origin');
-
-    if (typeof requestOrigin === 'string' && requestOrigin.length > 0) {
-      if (!allowedOrigins.has(requestOrigin)) {
-        if (req.method === 'OPTIONS') {
-          res.status(403).json({ error: 'CORS origin not allowed.' });
-          return;
-        }
-        if (req.path.startsWith('/api')) {
-          res.status(403).json({ error: 'CORS origin not allowed.' });
-          return;
-        }
-      } else {
-        res.setHeader('Access-Control-Allow-Origin', requestOrigin);
-        res.setHeader(
-          'Access-Control-Allow-Methods',
-          'GET, POST, PUT, PATCH, DELETE, OPTIONS'
-        );
-        res.setHeader(
-          'Access-Control-Allow-Headers',
-          'Authorization, Content-Type'
-        );
-        res.setHeader('Access-Control-Max-Age', '86400');
-      }
-    }
-
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-
-    next();
-  });
+  app.use(createCorsMiddleware(allowedOrigins));
 
   // Preserve raw body for Razorpay, Cashfree & Meta webhook HMAC verification
   app.use(

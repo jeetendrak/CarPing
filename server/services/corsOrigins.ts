@@ -1,3 +1,5 @@
+import type { NextFunction, Request, Response } from 'express';
+
 const PRODUCTION_FRONTEND_ORIGIN = 'https://carping.learncraft.in';
 const PRODUCTION_ORIGINS = new Set([PRODUCTION_FRONTEND_ORIGIN]);
 const LOCAL_DEVELOPMENT_ORIGINS = [
@@ -75,4 +77,44 @@ export function buildAllowedOrigins(environment: CorsEnvironment = process.env):
   for (const origin of configuredOrigins(environment, false)) allowed.add(origin);
   if (environment.APP_URL) allowed.add(parseOrigin(environment.APP_URL, 'APP_URL', false));
   return allowed;
+}
+
+export function createCorsMiddleware(
+  allowedOrigins: ReadonlySet<string>,
+): (req: Request, res: Response, next: NextFunction) => void {
+  return (req, res, next) => {
+    const requestOrigin = req.headers.origin;
+    res.setHeader('Vary', 'Origin');
+
+    if (typeof requestOrigin === 'string' && requestOrigin.length > 0) {
+      if (!allowedOrigins.has(requestOrigin)) {
+        if (req.method === 'OPTIONS') {
+          res.status(403).json({ error: 'CORS origin not allowed.' });
+          return;
+        }
+        if (req.path.startsWith('/api')) {
+          res.status(403).json({ error: 'CORS origin not allowed.' });
+          return;
+        }
+      } else {
+        res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+        res.setHeader(
+          'Access-Control-Allow-Methods',
+          'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+        );
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type'
+        );
+        res.setHeader('Access-Control-Max-Age', '86400');
+      }
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  };
 }
