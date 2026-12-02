@@ -37,14 +37,28 @@ export function createMetaWebhookRouter(): express.Router {
 
   router.post('/', async (req: RawBodyRequest, res: Response) => {
     const appSecret = process.env.META_WHATSAPP_APP_SECRET || '';
-    if (
-      !req.rawBody ||
-      !verifyMetaWebhookSignature(
-        req.rawBody,
-        req.headers['x-hub-signature-256'],
-        appSecret
-      )
-    ) {
+    const signatureHeader = req.headers['x-hub-signature-256'];
+
+    const hasRawBody = Boolean(req.rawBody);
+    const appSecretConfigured = appSecret.length > 0;
+    const signatureHeaderValid =
+      typeof signatureHeader === 'string' &&
+      /^sha256=[a-f0-9]{64}$/i.test(signatureHeader);
+
+    const signatureMatches =
+      hasRawBody &&
+      appSecretConfigured &&
+      signatureHeaderValid &&
+      verifyMetaWebhookSignature(req.rawBody!, signatureHeader, appSecret);
+
+    if (!signatureMatches) {
+      console.warn('[Meta webhook authentication diagnostic]', {
+        hasRawBody,
+        appSecretConfigured,
+        signatureHeaderValid,
+        signatureMatches,
+      });
+
       res.status(401).json({ error: 'Invalid notification callback authentication.' });
       return;
     }
