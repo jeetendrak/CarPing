@@ -3,6 +3,8 @@ const RAW_CONFIGURED_API_BASE =
     ? String(import.meta.env.VITE_API_BASE_URL)
     : '';
 
+declare const __CARPING_DEFAULT_API_ORIGIN__: string;
+
 const IS_PRODUCTION =
   typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
 
@@ -26,7 +28,10 @@ const IS_STAGING =
 
 const RESOLVED_API_ORIGIN = normalizeApiBaseUrl(RAW_CONFIGURED_API_BASE);
 
-const DEFAULT_PRODUCTION_API_ORIGIN = 'https://api.carping.learncraft.in';
+const DEFAULT_PRODUCTION_API_ORIGIN =
+  typeof __CARPING_DEFAULT_API_ORIGIN__ === 'string'
+    ? __CARPING_DEFAULT_API_ORIGIN__
+    : '';
 
 if (IS_STAGING) {
   if (!RESOLVED_API_ORIGIN) {

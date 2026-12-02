@@ -39,6 +39,15 @@ import {
   verifyActivationPinHash,
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
+import { createMessageService } from '../services/messageService.ts';
+import { projectConversationStatusToAlert } from '../services/conversationStatusProjection.ts';
+import { sendQrNotificationsBestEffort } from '../services/qrNotificationDelivery.ts';
+import {
+  messageRepository,
+  MessageRepositoryError,
+} from '../repositories/messageRepository.ts';
+import { ConversationAuthorizationError } from '../services/conversationAuthorization.ts';
+import { MessageValidationError } from '../services/messageValidation.ts';
 import {
   EmailNotificationProvider,
   MaskedCallingProvider,
@@ -131,6 +140,36 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   }
 }
 
+function respondWithMessagingError(res: Response, error: unknown): void {
+  if (error instanceof MessageValidationError) {
+    res.status(400).json({ error: 'Invalid message request.' });
+    return;
+  }
+  if (error instanceof ConversationAuthorizationError) {
+    if (error.code === 'TERMINAL_CONVERSATION') {
+      res.status(409).json({ error: 'This conversation cannot accept messages.' });
+    } else if (error.code === 'OWNER_CONVERSATION_UNAVAILABLE') {
+      res.status(404).json({ error: 'Conversation unavailable.' });
+    } else {
+      res.status(404).json({ error: 'Conversation unavailable.' });
+    }
+    return;
+  }
+  if (error instanceof MessageRepositoryError) {
+    if (error.code === 'INVALID_ARGUMENT') {
+      res.status(400).json({ error: 'Invalid message request.' });
+    } else if (error.code === 'MESSAGE_CONFLICT') {
+      res.status(409).json({ error: 'Message request conflicts with an existing send.' });
+    } else if (error.code === 'TRANSACTION_UNAVAILABLE') {
+      res.status(503).json({ error: 'Messaging is temporarily unavailable.' });
+    } else {
+      res.status(500).json({ error: 'Messaging request failed.' });
+    }
+    return;
+  }
+  res.status(500).json({ error: 'Messaging request failed.' });
+}
+
 async function isUserAdmin(user: VerifiedUser, idToken?: string): Promise<boolean> {
   if (
     user.emailVerified &&
@@ -191,6 +230,7 @@ async function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFu
 
 export function createApiRouter() {
   const router = express.Router();
+  const messaging = createMessageService(messageRepository);
 
   // Health & Single-Database Firebase Status Report
   router.get('/health', async (_req: Request, res: Response) => {
@@ -704,10 +744,7 @@ export function createApiRouter() {
         message ||
         `Visitor reported: ${issueCategory}${gateNumber ? ` (Gate: ${gateNumber})` : ''}${parkingSlot ? ` (Slot: ${parkingSlot})` : ''}.`;
 
-      const writes: CommitWrite[] = [
-        {
-          docPath: `alerts/${alertId}`,
-          data: {
+      const alertData = {
             alertId,
             tagId,
             vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
@@ -724,14 +761,11 @@ export function createApiRouter() {
             urgency,
             visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
             conversationId,
-            status: 'new',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `conversations/${conversationId}`,
-          data: {
+            status: projectConversationStatusToAlert('waiting_for_owner'),
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+      const conversationData = {
             conversationId,
             alertId,
             tagId,
@@ -741,48 +775,37 @@ export function createApiRouter() {
             vehicleLabel,
             issueCategory,
             status: 'waiting_for_owner',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `conversations/${conversationId}/messages/${messageId}`,
-          data: {
-            messageId,
-            conversationId,
-            senderType: 'visitor',
-            message: initialText,
-            deliveryStatus: 'sent',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `publicConversations/${visitorTokenHash}`,
-          data: {
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+      const capabilityData = {
             visitorTokenHash,
             conversationId,
             alertId,
             vehicleLabel,
             issueCategory,
             status: 'waiting_for_owner',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `publicConversations/${visitorTokenHash}/messages/${messageId}`,
-          data: {
-            messageId,
-            conversationId,
-            senderType: 'visitor',
-            message: initialText,
-            deliveryStatus: 'sent',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-      ];
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          };
 
-      await commitWrites(writes);
+      await messaging.createInitialConversation({
+        alertId,
+        alert: alertData,
+        conversationId,
+        conversation: conversationData,
+        visitorTokenHash,
+        capability: capabilityData,
+        message: {
+          messageId,
+          conversationId,
+          senderType: 'visitor',
+          text: initialText,
+          channel: 'web',
+          createdAt: FieldValue.serverTimestamp(),
+          schemaVersion: 1,
+        },
+      });
 
       // Resolve owner email securely server-side when Admin SDK is available (never exposed to visitor)
       let ownerRecipientEmail: string | undefined;
@@ -812,8 +835,8 @@ export function createApiRouter() {
         dashboardLink: '/dashboard/alerts',
         ...(ownerRecipientEmail ? { recipientEmail: ownerRecipientEmail } : {}),
       };
-      const [emailResult, whatsappResult, smsResult] = await Promise.all([
-        emailAlertsEnabled
+      const notificationStatus = await sendQrNotificationsBestEffort({
+        email: () => emailAlertsEnabled
           ? EmailNotificationProvider.send(notifPayload)
           : Promise.resolve({
               channel: 'email' as const,
@@ -822,9 +845,9 @@ export function createApiRouter() {
               status: 'unavailable' as const,
               detail: 'Owner disabled email alerts in notification preferences.',
             }),
-        WhatsAppNotificationProvider.send(notifPayload),
-        SMSNotificationProvider.send(notifPayload),
-      ]);
+        whatsapp: () => WhatsAppNotificationProvider.send(notifPayload),
+        sms: () => SMSNotificationProvider.send(notifPayload),
+      });
 
       res.status(201).json({
         success: true,
@@ -838,54 +861,41 @@ export function createApiRouter() {
         submittedAt: new Date().toISOString(),
         notificationStatus: {
           inApp: { status: 'delivered', detail: 'Alert saved to owner dashboard' },
-          email: emailResult,
-          whatsapp: whatsappResult,
-          sms: smsResult,
+          email: notificationStatus.email,
+          whatsapp: notificationStatus.whatsapp,
+          sms: notificationStatus.sms,
         },
       });
     } catch (err) {
+      console.error('[CarPing] QR alert submission failed', {
+        errorType: err instanceof Error ? err.name : 'UnknownError',
+      });
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to submit alert',
+        error: 'Unable to submit alert. Please retry.',
       });
     }
   });
 
   // Anonymous Two-Way Conversation Fetch
   router.get('/conversation/:secureToken', async (req: Request, res: Response) => {
-    const secureToken = sanitizeText(req.params.secureToken, 128);
-    if (!secureToken || secureToken.length < 16) {
-      res.status(400).json({ error: 'Invalid conversation token' });
-      return;
-    }
-    const visitorTokenHash = sha256Hex(secureToken);
     try {
-      const conv = await getDocByPath(`publicConversations/${visitorTokenHash}`);
-      if (!conv) {
-        res.status(404).json({ error: 'Conversation not found or expired.' });
-        return;
-      }
-      const messages = await listCollectionByPath(
-        `publicConversations/${visitorTokenHash}/messages`
+      const history = await messaging.getVisitorHistory(
+        req.params.secureToken,
+        typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+        req.query.limit,
       );
-      messages.sort((a, b) =>
-        String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-      );
-      res.json({
-        conversation: conv,
-        messages,
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to fetch conversation',
-      });
+      res.json(history);
+    } catch (error) {
+      respondWithMessagingError(res, error);
     }
   });
 
   // Anonymous Visitor Sends Follow-up Message
   router.post('/conversation/:secureToken/messages', async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
-    const secureToken = sanitizeText(req.params.secureToken, 128);
-    const rate = checkRateLimit(`conv_msg:${clientIp}:${secureToken}`, 20, 5 * 60 * 1000);
+    const secureToken = req.params.secureToken;
+    const capabilityScope = sha256Hex(secureToken);
+    const rate = checkRateLimit(`conv_msg:${clientIp}:${capabilityScope}`, 20, 5 * 60 * 1000);
     if (!rate.allowed) {
       res.status(429).json({
         error: `Message rate limit exceeded. Wait ${rate.retryAfterSec}s.`,
@@ -893,85 +903,76 @@ export function createApiRouter() {
       return;
     }
 
-    const text = sanitizeText(req.body?.message, 1000);
-    if (!text) {
-      res.status(400).json({ error: 'Message cannot be empty.' });
-      return;
-    }
-
-    const visitorTokenHash = sha256Hex(secureToken);
     try {
-      const conv = await getDocByPath(`publicConversations/${visitorTokenHash}`);
-      if (!conv) {
-        res.status(404).json({ error: 'Conversation not found.' });
-        return;
-      }
-      if (['resolved', 'closed', 'expired', 'suspended'].includes(String(conv.status))) {
-        res.status(400).json({
-          error: `This conversation is ${conv.status} and cannot accept new messages.`,
-        });
-        return;
-      }
-
-      const messageId = generateId('msg');
-      const convId = String(conv.conversationId || '');
-      const writes: CommitWrite[] = [
-        {
-          docPath: `publicConversations/${visitorTokenHash}/messages/${messageId}`,
-          data: {
-            messageId,
-            conversationId: convId,
-            senderType: 'visitor',
-            message: text,
-            deliveryStatus: 'sent',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `publicConversations/${visitorTokenHash}`,
-          data: {
-            status: 'waiting_for_owner',
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-          mergeFields: ['status', 'updatedAt'],
-        },
-      ];
-      if (convId) {
-        const ownerConv = await getDocByPath(`conversations/${convId}`);
-        if (ownerConv) {
-          writes.push(
-            {
-              docPath: `conversations/${convId}/messages/${messageId}`,
-              data: {
-                messageId,
-                conversationId: convId,
-                senderType: 'visitor',
-                message: text,
-                deliveryStatus: 'sent',
-                createdAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-            },
-            {
-              docPath: `conversations/${convId}`,
-              data: {
-                status: 'waiting_for_owner',
-                updatedAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-              mergeFields: ['status', 'updatedAt'],
-            }
-          );
-        }
-      }
-      await commitWrites(writes);
-
+      const result = await messaging.sendVisitorMessage(secureToken, req.body);
       res.status(201).json({
         success: true,
-        messageId,
+        messageId: result.messageId,
+        duplicate: result.duplicate,
       });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to send message',
-      });
+    } catch (error) {
+      respondWithMessagingError(res, error);
+    }
+  });
+
+  router.get('/conversations/:conversationId/messages', requireAuth, async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!req.user) throw new ConversationAuthorizationError('OWNER_CONVERSATION_UNAVAILABLE');
+      const history = await messaging.getOwnerHistory(
+        req.params.conversationId,
+        req.user.uid,
+        typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+        req.query.limit,
+      );
+      res.json(history);
+    } catch (error) {
+      respondWithMessagingError(res, error);
+    }
+  });
+
+  router.get('/conversations', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      res.json({ conversations: await messaging.getOwnerConversations(req.user.uid) });
+    } catch (error) {
+      respondWithMessagingError(res, error);
+    }
+  });
+
+  router.post('/conversations/:conversationId/messages', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rate = checkRateLimit(`owner_message:${req.user.uid}`, 60, 5 * 60 * 1000);
+    if (!rate.allowed) {
+      res.status(429).json({ error: 'Message rate limit exceeded.' });
+      return;
+    }
+    try {
+      const result = await messaging.sendOwnerMessage(
+        req.params.conversationId,
+        req.user.uid,
+        req.body,
+      );
+      res.status(201).json({ success: true, ...result });
+    } catch (error) {
+      respondWithMessagingError(res, error);
+    }
+  });
+
+  router.post('/conversations/:conversationId/resolve', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      res.json(await messaging.resolveConversation(req.params.conversationId, req.user.uid));
+    } catch (error) {
+      respondWithMessagingError(res, error);
     }
   });
 

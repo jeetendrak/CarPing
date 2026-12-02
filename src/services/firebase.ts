@@ -31,8 +31,8 @@ const viteEnv = (
 // Staging must be selected explicitly through the Vite build mode
 // or the VITE_CARPING_ENV environment variable.
 const isStagingBuild =
-  viteEnv?.MODE === 'staging' ||
-  viteEnv?.VITE_CARPING_ENV === 'staging';
+  import.meta.env?.MODE === 'staging' ||
+  import.meta.env?.VITE_CARPING_ENV === 'staging';
 
 if (
   isStagingBuild &&

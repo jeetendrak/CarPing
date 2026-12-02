@@ -9,9 +9,11 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   Timestamp,
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -78,6 +80,74 @@ async function seedDocument(collectionName: string, documentId: string, data: Re
   await environment().withSecurityRulesDisabled(async (context) => {
     await setDoc(doc(context.firestore(), collectionName, documentId), data);
   });
+}
+
+async function seedMessagingRulesFixture() {
+  const conversationId = 'conversation_rules_messaging_01';
+  const ownerUid = 'owner_rules_messaging_01';
+  const attackerUid = 'message_sender_rules_messaging_01';
+  const adminUid = 'admin_rules_messaging_01';
+  const messageId = 'message_rules_messaging_01';
+  const visitorTokenHash = 'e'.repeat(64);
+  const legacyMessageId = 'legacy_message_rules_messaging_01';
+
+  await environment().withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await Promise.all([
+      setDoc(doc(db, 'conversations', conversationId), {
+        conversationId,
+        alertId: 'alert_rules_messaging_01',
+        ownerId: ownerUid,
+        visitorTokenHash,
+        status: 'active',
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+        messageId,
+        conversationId,
+        senderType: 'owner',
+        senderId: attackerUid,
+        text: 'Historical sender metadata must not grant read access.',
+        channel: 'web',
+        schemaVersion: 1,
+        createdAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, 'publicConversations', visitorTokenHash), {
+        visitorTokenHash,
+        conversationId,
+        alertId: 'alert_rules_messaging_01',
+        status: 'active',
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, 'publicConversations', visitorTokenHash, 'messages', legacyMessageId), {
+        messageId: legacyMessageId,
+        conversationId,
+        senderType: 'visitor',
+        message: 'Legacy history remains server-only.',
+        createdAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, 'privateMessageIdempotency', 'record_rules_messaging_01'), {
+        conversationId,
+        actorScopeHash: 'a'.repeat(64),
+        requestFingerprint: 'b'.repeat(64),
+        createdAt: Timestamp.now(),
+      }),
+      setDoc(doc(db, 'vehicles', 'vehicle_rules_messaging_01'), {
+        vehicleId: 'vehicle_rules_messaging_01',
+        ownerId: ownerUid,
+      }),
+      setDoc(doc(db, 'admins', adminUid), {
+        userId: adminUid,
+        email: 'admin@example.com',
+        role: 'admin',
+        createdAt: Timestamp.now(),
+      }),
+    ]);
+  });
+
+  return { conversationId, ownerUid, attackerUid, adminUid, messageId, visitorTokenHash, legacyMessageId };
 }
 
 before(async () => {
@@ -753,4 +823,81 @@ test('Admin can update metadata on an active physical tag when its consumed PIN 
     vehicleId: 'veh_rules_physical_owner_02',
     updatedAt: serverTimestamp(),
   }));
+});
+
+test('browser clients cannot create, update, or delete canonical or legacy messages', async () => {
+  const fixture = await seedMessagingRulesFixture();
+  const db = environment().authenticatedContext(fixture.ownerUid).firestore();
+  const canonicalRef = doc(db, 'conversations', fixture.conversationId, 'messages', fixture.messageId);
+  const legacyRef = doc(db, 'publicConversations', fixture.visitorTokenHash, 'messages', fixture.legacyMessageId);
+
+  await assertFails(setDoc(doc(db, 'conversations', fixture.conversationId, 'messages', 'new_message_rules_01'), {
+    messageId: 'new_message_rules_01',
+    conversationId: fixture.conversationId,
+    senderType: 'owner',
+    senderId: fixture.ownerUid,
+    text: 'Client writes must be denied.',
+    channel: 'web',
+    schemaVersion: 1,
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(canonicalRef, { text: 'Changed by browser.' }));
+  await assertFails(deleteDoc(canonicalRef));
+
+  await assertFails(setDoc(doc(db, 'publicConversations', fixture.visitorTokenHash, 'messages', 'new_legacy_rules_01'), {
+    messageId: 'new_legacy_rules_01',
+    conversationId: fixture.conversationId,
+    senderType: 'visitor',
+    message: 'Client writes must be denied.',
+    createdAt: serverTimestamp(),
+  }));
+  await assertFails(updateDoc(legacyRef, { message: 'Changed by browser.' }));
+  await assertFails(deleteDoc(legacyRef));
+});
+
+test('canonical messages are readable by the conversation owner, not a forged historical sender', async () => {
+  const fixture = await seedMessagingRulesFixture();
+  const ownerDb = environment().authenticatedContext(fixture.ownerUid).firestore();
+  const forgedSenderDb = environment().authenticatedContext(fixture.attackerUid).firestore();
+  const adminDb = environment().authenticatedContext(fixture.adminUid).firestore();
+
+  await assertSucceeds(getDoc(doc(ownerDb, 'conversations', fixture.conversationId, 'messages', fixture.messageId)));
+  await assertFails(getDoc(doc(forgedSenderDb, 'conversations', fixture.conversationId, 'messages', fixture.messageId)));
+  await assertFails(getDoc(doc(adminDb, 'conversations', fixture.conversationId, 'messages', fixture.messageId)));
+  await assertFails(getDoc(doc(ownerDb, 'conversations', fixture.conversationId)));
+});
+
+test('visitor capability records, legacy message history, and private idempotency records are inaccessible to browsers', async () => {
+  const fixture = await seedMessagingRulesFixture();
+  const db = environment().authenticatedContext(fixture.ownerUid).firestore();
+  const visitorDb = environment().unauthenticatedContext().firestore();
+  const capabilityRef = doc(db, 'publicConversations', fixture.visitorTokenHash);
+  const legacyMessageRef = doc(db, 'publicConversations', fixture.visitorTokenHash, 'messages', fixture.legacyMessageId);
+  const idempotencyRef = doc(db, 'privateMessageIdempotency', 'record_rules_messaging_01');
+
+  await assertFails(getDoc(capabilityRef));
+  await assertFails(setDoc(capabilityRef, { conversationId: fixture.conversationId }));
+  await assertFails(updateDoc(capabilityRef, { status: 'closed' }));
+  await assertFails(deleteDoc(capabilityRef));
+  await assertFails(setDoc(doc(db, 'publicConversations', 'f'.repeat(64)), {
+    conversationId: fixture.conversationId,
+  }));
+  await assertFails(getDoc(doc(visitorDb, 'publicConversations', fixture.visitorTokenHash)));
+  await assertFails(getDocs(collection(visitorDb, 'publicConversations')));
+  await assertFails(getDoc(legacyMessageRef));
+  await assertFails(getDoc(doc(visitorDb, 'publicConversations', fixture.visitorTokenHash, 'messages', fixture.legacyMessageId)));
+  await assertFails(getDoc(idempotencyRef));
+  await assertFails(getDocs(collection(db, 'privateMessageIdempotency')));
+  await assertFails(updateDoc(idempotencyRef, { requestFingerprint: 'c'.repeat(64) }));
+  await assertFails(deleteDoc(idempotencyRef));
+  await assertFails(setDoc(doc(db, 'privateMessageIdempotency', 'new_record_rules_messaging_01'), {
+    conversationId: fixture.conversationId,
+  }));
+});
+
+test('messaging rule hardening preserves owner access to unrelated vehicle records', async () => {
+  const fixture = await seedMessagingRulesFixture();
+  const db = environment().authenticatedContext(fixture.ownerUid).firestore();
+
+  await assertSucceeds(getDoc(doc(db, 'vehicles', 'vehicle_rules_messaging_01')));
 });

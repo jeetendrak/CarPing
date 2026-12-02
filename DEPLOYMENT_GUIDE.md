@@ -142,3 +142,23 @@ After deploying both Hostinger frontend and Render backend, verify:
 - **WordPress or Subdomain 404s:** Verify `public_html/carping/.htaccess` exists and Hostinger subdomain root points to `public_html/carping`.
 - **Rollback Frontend:** In GitHub → **Actions**, re-run the workflow on the previous healthy commit (or `git revert <commit>` and push to `main`).
 - **Rollback Backend:** In Render Dashboard → **Events / Deploys**, click **Rollback to this deploy** on the last healthy deployment (or `git revert` and push to `main`).
+
+## 7. Staging Deployment and Rollback
+
+### Staging configuration
+
+- Use the separate Render staging blueprint in `render.staging.yaml`; it targets the staging branch and has auto-deploy disabled.
+- Configure the Vercel Preview environment for `meta-webhook-staging` with `VITE_CARPING_ENV` set to `staging` and `VITE_API_BASE_URL` set to the actual Render staging API origin. Do not substitute the production API origin. The repository intentionally does not guess the Render hostname.
+- Configure Render with `CARPING_ENV`, staging `APP_URL` and `CORS_ALLOWED_ORIGINS`, a staging-project `FIREBASE_SERVICE_ACCOUNT_KEY`, and a staging-only `CARPING_PIN_PEPPER`. Configure Meta webhook secrets only if the callback is being tested.
+- Use Node.js 22 for staging build and runtime validation, as pinned by `.nvmrc`, `package.json`, and GitHub Actions. npm must meet the `package.json` engine requirement.
+- Local emulator settings live in `firebase.emulator.json`; Firebase deployment mappings live in `firebase.json`. These files serve different purposes.
+- Before any staging Firestore rollout, review the local rules and all nine index definitions, then explicitly target the staging project and its default database mapping with `firebase deploy --only firestore:rules,firestore:indexes --project carping-staging`. Never rely on an implicit Firebase project selection.
+
+### Staging rollback
+
+1. **Frontend:** In the staging Vercel project, restore the previous healthy staging deployment. Restore its Preview environment settings, including the staging selector and the previously confirmed staging API origin. Do not promote or roll back through the production Vercel project.
+2. **API:** In the Render staging service's deployment history, restore the previous healthy staging deployment. Confirm the staging `CARPING_ENV`, `APP_URL`, `CORS_ALLOWED_ORIGINS`, service account, and PIN pepper remain the intended staging settings.
+3. **Firestore rules and indexes:** Restore only a previously reviewed rules/index configuration and explicitly target project `carping-staging`, for example with `firebase deploy --only firestore:rules,firestore:indexes --project carping-staging`. The repository does not verify that historical rules/index snapshots exist. Index creation or removal can take time and must be checked separately.
+4. **Staging data:** No staging backup or export is confirmed by this repository. Application rollback does not restore Firestore data. Establish the staging data recovery method before tests that create or alter persistent records; do not assume a rollback can undo those writes.
+
+This procedure is for staging only. Existing production rollback instructions above remain unchanged.

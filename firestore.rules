@@ -947,8 +947,16 @@ service cloud.firestore {
         get(/databases/$(database)/documents/tagRouting/$(incoming().tagId)).data.status == 'active' &&
         incoming().status == 'new' &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(alertId) && isVerifiedEmail() && isValidAlert(incoming()) && (
+      allow update: if isValidId(alertId) && isVerifiedEmail() && isValidAlert(incoming()) &&
+        (
+          !('conversationId' in existing()) ||
+          (
+            incoming().conversationId == existing().conversationId &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['status', 'resolvedAt'])
+          )
+        ) && (
         isAdmin() || (
+          !('conversationId' in existing()) &&
           (existing().ownerId == request.auth.uid || isOrgMember(existing().organizationId)) &&
           incoming().ownerId == existing().ownerId &&
           incoming().tagId == existing().tagId &&
@@ -961,66 +969,50 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow get: if isValidId(conversationId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow create: if isValidId(conversationId) &&
-        isValidConversation(incoming()) &&
-        existsAfter(/databases/$(database)/documents/alerts/$(incoming().alertId)) &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(conversationId) && isVerifiedEmail() && isValidConversation(incoming()) && (
-        isAdmin() || (
-          existing().ownerId == request.auth.uid &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-        )
-      );
-      allow delete: if isAdmin();
+      // Capability hashes and conversation metadata are returned only through safe APIs.
+      allow read, write: if false;
 
       match /messages/{messageId} {
         allow get, list: if isValidId(conversationId) && isSignedIn() && (
-          get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid ||
-          isAdmin()
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid
         );
-        allow create: if isValidId(conversationId) && isValidId(messageId) &&
-          isValidMessage(incoming()) &&
-          incoming().conversationId == conversationId &&
-          incoming().createdAt == request.time && (
-            isAdmin() ||
-            (isSignedIn() && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid && incoming().senderType == 'owner') ||
-            (incoming().senderType == 'visitor' && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)))
-          );
-        allow update, delete: if isAdmin();
+        allow create, update, delete: if false;
       }
     }
 
     match /publicConversations/{visitorTokenHash} {
-      // Strictly token-gated by 256-bit SHA-256 hash; never listable!
-      allow get: if isValidId(visitorTokenHash);
+      // Capability records and hashes are server-only; never listable or browser-readable.
+      allow get: if false;
       allow list: if false;
-      allow create: if isValidId(visitorTokenHash) &&
-        isValidPublicConversation(incoming()) &&
-        incoming().visitorTokenHash == visitorTokenHash &&
-        incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(visitorTokenHash) && isValidPublicConversation(incoming()) && (
-        isAdmin() || (
-          incoming().visitorTokenHash == existing().visitorTokenHash &&
-          incoming().conversationId == existing().conversationId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-        )
-      );
-      allow delete: if isAdmin();
+      allow create, update, delete: if false;
 
       match /messages/{messageId} {
-        allow get, list: if isValidId(visitorTokenHash);
-        allow create: if isValidId(visitorTokenHash) && isValidId(messageId) &&
-          isValidMessage(incoming()) &&
-          incoming().createdAt == request.time;
-        allow update, delete: if isAdmin();
+        allow read, write: if false;
       }
+    }
+
+    match /privateMessageIdempotency/{recordId} {
+      allow read, write: if false;
+    }
+
+    match /privateMessageDeliveryAttempts/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /privateMessageProviderIds/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /whatsappConversationBindings/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /notificationProviderIds/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /notificationCallbackEvents/{document=**} {
+      allow read, write: if false;
     }
 
     match /emergencyContacts/{contactId} {

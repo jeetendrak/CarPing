@@ -1,33 +1,33 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  serverTimestamp,
-  writeBatch,
-} from 'firebase/firestore';
 import { Send, ShieldCheck, RefreshCw, Copy, Volume2, VolumeX, BellRing } from 'lucide-react';
-import { db } from '../../services/firebase.ts';
 import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { playNotificationSound } from '../../services/notificationSound.ts';
-import {
-  generateIdBrowser,
-  isJsonResponse,
-  sha256HexBrowser,
-  toEpochMillis,
-} from '../../services/tagFallback.ts';
+import { isJsonResponse, toEpochMillis } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
+import { createMessageIdempotencyKey } from '../../services/messageIdempotency.ts';
+import {
+  createVisitorConversationResetState,
+  isCurrentHistoryRequest,
+  isVisitorConversationStateCurrent,
+  resetMessageSnapshotState,
+  trackMessageSnapshot,
+  type MessageSnapshotKind,
+} from '../../services/messageHistoryState.ts';
 
 interface ChatMessage {
   messageId: string;
   senderType: 'visitor' | 'owner' | 'system';
-  message: string;
+  message?: string;
+  text?: string;
+  legacyIdentityVerified?: false;
   createdAt?: unknown;
+}
+
+function messageText(message: ChatMessage): string {
+  return message.text ?? message.message ?? '';
 }
 
 interface ConversationInfo {
@@ -53,11 +53,20 @@ export function ConversationPage() {
   } = useNotifications();
   const [conversation, setConversation] = useState<ConversationInfo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [conversationStateToken, setConversationStateToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const nextCursorRef = useRef<string | undefined>(undefined);
+  const nextCursorInitializedRef = useRef(false);
+  const pendingSendRef = useRef<{ text: string; key: string } | null>(null);
+  const historyGenerationRef = useRef(0);
+  const initialHistoryStartedAtRef = useRef(0);
+  const secureTokenRef = useRef(secureToken);
+  secureTokenRef.current = secureToken;
   const [replyBanner, setReplyBanner] = useState<{
     preview: string;
     soundBlocked: boolean;
@@ -70,6 +79,15 @@ export function ConversationPage() {
   const soundVolumeRef = useRef(soundVolume);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const replyBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasCurrentTokenState = isVisitorConversationStateCurrent(
+    conversationStateToken,
+    secureToken || null,
+  );
+  const visibleConversation = hasCurrentTokenState ? conversation : null;
+  const visibleMessages = hasCurrentTokenState ? messages : [];
+  const visibleReplyBanner = hasCurrentTokenState ? replyBanner : null;
+  const visibleError = hasCurrentTokenState ? error : '';
+  const loadingCurrentConversation = !hasCurrentTokenState || loading;
 
   useEffect(() => {
     conversationRef.current = conversation;
@@ -106,35 +124,31 @@ export function ConversationPage() {
   }, [markConversationRead]);
 
   const handleIncomingMessages = useCallback(
-    (incoming: ChatMessage[]) => {
+    (incoming: ChatMessage[], kind: MessageSnapshotKind) => {
       const sorted = [...incoming].sort(
         (a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt)
       );
-      if (!initializedMsgsRef.current) {
-        if (sorted.length === 0) {
-          setMessages([]);
-          return;
-        }
-        initializedMsgsRef.current = true;
-        sorted.forEach((m) => knownMsgIdsRef.current.add(m.messageId));
-        setMessages(sorted);
-        return;
-      }
+      const tracking = trackMessageSnapshot(
+        knownMsgIdsRef.current,
+        initializedMsgsRef.current,
+        sorted,
+        kind,
+        initialHistoryStartedAtRef.current,
+      );
+      knownMsgIdsRef.current = new Set(tracking.knownIds);
+      initializedMsgsRef.current = tracking.baselineEstablished;
 
-      const newOwnerMessages: ChatMessage[] = [];
-      for (const m of sorted) {
-        if (knownMsgIdsRef.current.has(m.messageId)) continue;
-        knownMsgIdsRef.current.add(m.messageId);
-        if (m.senderType !== 'visitor') {
-          newOwnerMessages.push(m);
-        }
-      }
+      setMessages((previous) => {
+        const merged = new Map(previous.map((message) => [message.messageId, message]));
+        sorted.forEach((message) => merged.set(message.messageId, message));
+        return [...merged.values()].sort(
+          (a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt),
+        );
+      });
 
-      setMessages(sorted);
+      if (tracking.newOwnerMessages.length === 0) return;
 
-      if (newOwnerMessages.length === 0) return;
-
-      const latest = newOwnerMessages[newOwnerMessages.length - 1];
+      const latest = tracking.newOwnerMessages[tracking.newOwnerMessages.length - 1];
       const isVisible =
         typeof document !== 'undefined' && document.visibilityState === 'visible';
 
@@ -154,7 +168,7 @@ export function ConversationPage() {
             soundBlocked = !played;
           }
           setReplyBanner({
-            preview: latest.message,
+            preview: messageText(latest),
             soundBlocked,
           });
           if (replyBannerTimerRef.current) clearTimeout(replyBannerTimerRef.current);
@@ -174,7 +188,7 @@ export function ConversationPage() {
           kind: 'message',
           title: 'Reply from Vehicle Owner',
           subtitle: [conv?.vehicleLabel, conv?.issueCategory].filter(Boolean).join(' · '),
-          body: latest.message,
+          body: messageText(latest),
           targetPath: '#stay',
           conversationId: conv?.conversationId,
           playSound: true,
@@ -185,93 +199,101 @@ export function ConversationPage() {
     [pushNotification]
   );
 
-  const loadConversation = useCallback(async () => {
+  const loadConversation = useCallback(async (
+    cursor?: string,
+    loadingOlder = false,
+    kind: MessageSnapshotKind = loadingOlder ? 'older' : 'live',
+    requestGeneration = historyGenerationRef.current,
+  ) => {
     if (!secureToken) return;
     try {
-      const res = await apiFetch(`/api/conversation/${encodeURIComponent(secureToken)}`);
-      if (isJsonResponse(res)) {
-        const data = await parseJsonResponse<{
-          conversation?: ConversationInfo;
-          messages?: ChatMessage[];
-          error?: string;
-        }>(res);
-        if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
-        setConversation(data.conversation || null);
-        handleIncomingMessages(data.messages || []);
-        setError('');
-        return;
-      }
-
-      // Static host fallback via Cloud Firestore
-      const visitorTokenHash = await sha256HexBrowser(secureToken);
-      const convSnap = await getDoc(doc(db, 'publicConversations', visitorTokenHash));
-      if (!convSnap.exists()) {
-        throw new Error('Conversation not found or expired.');
-      }
-      const msgSnap = await getDocs(
-        collection(db, 'publicConversations', visitorTokenHash, 'messages')
+      const query = new URLSearchParams();
+      if (cursor) query.set('cursor', cursor);
+      const suffix = query.size ? `?${query.toString()}` : '';
+      const res = await apiFetch(
+        `/api/conversation/${encodeURIComponent(secureToken)}${suffix}`,
       );
-      const list = msgSnap.docs.map((d) => d.data() as ChatMessage);
-      setConversation(convSnap.data() as ConversationInfo);
-      handleIncomingMessages(list);
+      if (!isJsonResponse(res)) {
+        throw new Error('CarPing could not reach the conversation service. Please retry.');
+      }
+      const data = await parseJsonResponse<{
+        conversation?: ConversationInfo;
+        messages?: ChatMessage[];
+        nextCursor?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
+      if (!isCurrentHistoryRequest({
+        requestConversationId: secureToken,
+        selectedConversationId: secureTokenRef.current || null,
+        requestGeneration,
+        currentGeneration: historyGenerationRef.current,
+      })) return;
+      setConversationStateToken(secureToken);
+      setConversation(data.conversation || null);
+      conversationRef.current = data.conversation || null;
+      handleIncomingMessages(data.messages || [], kind);
+      if (loadingOlder || !nextCursorInitializedRef.current) {
+        nextCursorRef.current = data.nextCursor;
+        setNextCursor(data.nextCursor);
+        nextCursorInitializedRef.current = true;
+      }
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Load failed');
+      if (isCurrentHistoryRequest({
+        requestConversationId: secureToken,
+        selectedConversationId: secureTokenRef.current || null,
+        requestGeneration,
+        currentGeneration: historyGenerationRef.current,
+      })) {
+        setConversationStateToken(secureToken);
+        setError(err instanceof Error ? err.message : 'Load failed');
+      }
     } finally {
-      setLoading(false);
+      if (isCurrentHistoryRequest({
+        requestConversationId: secureToken,
+        selectedConversationId: secureTokenRef.current || null,
+        requestGeneration,
+        currentGeneration: historyGenerationRef.current,
+      })) setLoading(false);
     }
   }, [secureToken, handleIncomingMessages]);
 
   useEffect(() => {
-    knownMsgIdsRef.current.clear();
-    initializedMsgsRef.current = false;
-    void loadConversation();
-  }, [loadConversation]);
-
-  // Real-time Firestore listener on public conversation & messages for instant owner reply popup + sound
-  useEffect(() => {
-    if (!secureToken) return;
-    let active = true;
-    let unsubConv: (() => void) | undefined;
-    let unsubMsgs: (() => void) | undefined;
-
-    void sha256HexBrowser(secureToken).then((visitorTokenHash) => {
-      if (!active) return;
-      unsubConv = onSnapshot(
-        doc(db, 'publicConversations', visitorTokenHash),
-        (snap) => {
-          if (snap.exists()) {
-            setConversation(snap.data() as ConversationInfo);
-            setLoading(false);
-          }
-        },
-        () => {
-          // Non-fatal fallback handled by loadConversation polling
-        }
-      );
-      unsubMsgs = onSnapshot(
-        collection(db, 'publicConversations', visitorTokenHash, 'messages'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as ChatMessage);
-          handleIncomingMessages(list);
-        },
-        () => {
-          // Non-fatal fallback handled by loadConversation polling
-        }
-      );
-    });
-
+    const generation = historyGenerationRef.current + 1;
+    historyGenerationRef.current = generation;
+    const resetState = createVisitorConversationResetState<ConversationInfo, ChatMessage>();
+    setConversationStateToken(null);
+    setConversation(resetState.conversation);
+    conversationRef.current = null;
+    setMessages(resetState.messages);
+    setLoading(resetState.loading);
+    setError(resetState.error);
+    setDraft('');
+    setSending(false);
+    pendingSendRef.current = null;
+    setReplyBanner(null);
+    if (replyBannerTimerRef.current) clearTimeout(replyBannerTimerRef.current);
+    replyBannerTimerRef.current = null;
+    if (typeof document !== 'undefined' && document.title.startsWith('(')) {
+      document.title = 'CarPing — Anonymous Vehicle Chat';
+    }
+    const resetTracking = resetMessageSnapshotState();
+    knownMsgIdsRef.current = resetTracking.knownIds;
+    initializedMsgsRef.current = resetTracking.baselineEstablished;
+    nextCursorRef.current = undefined;
+    nextCursorInitializedRef.current = false;
+    setNextCursor(undefined);
+    initialHistoryStartedAtRef.current = Date.now();
+    void loadConversation(undefined, false, 'initial', generation);
     const fallbackTimer = setInterval(() => {
-      void loadConversation();
+      void loadConversation(undefined, false, 'live', generation);
     }, 5000);
-
     return () => {
-      active = false;
-      if (unsubConv) unsubConv();
-      if (unsubMsgs) unsubMsgs();
       clearInterval(fallbackTimer);
+      if (historyGenerationRef.current === generation) historyGenerationRef.current += 1;
     };
-  }, [secureToken, handleIncomingMessages, loadConversation]);
+  }, [secureToken, loadConversation]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -282,48 +304,27 @@ export function ConversationPage() {
     setSending(true);
     setError('');
     try {
-      const text = draft.trim().slice(0, 1000);
+      const text = draft.trim();
+      const attempt = pendingSendRef.current?.text === text
+        ? pendingSendRef.current
+        : { text, key: createMessageIdempotencyKey() };
+      pendingSendRef.current = attempt;
       const res = await apiFetch(
         `/api/conversation/${encodeURIComponent(secureToken)}/messages`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({ message: text, idempotencyKey: attempt.key }),
         }
       );
-      if (isJsonResponse(res)) {
-        const data = await parseJsonResponse<{ error?: string }>(res);
-        if (!res.ok) throw new Error(data.error || 'Failed to send');
-        setDraft('');
-        await loadConversation();
-        return;
+      if (!isJsonResponse(res)) {
+        throw new Error('CarPing could not confirm the message. Retry to safely check delivery.');
       }
-
-      const visitorTokenHash = await sha256HexBrowser(secureToken);
-      const convSnap = await getDoc(doc(db, 'publicConversations', visitorTokenHash));
-      if (!convSnap.exists()) throw new Error('Conversation not found.');
-      const conv = convSnap.data() as ConversationInfo;
-      if (['resolved', 'closed', 'expired', 'suspended'].includes(String(conv.status))) {
-        throw new Error(`This conversation is ${conv.status} and cannot accept new messages.`);
-      }
-      const messageId = generateIdBrowser('msg');
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'publicConversations', visitorTokenHash, 'messages', messageId), {
-        messageId,
-        conversationId: conv.conversationId,
-        senderType: 'visitor',
-        message: text,
-        deliveryStatus: 'sent',
-        createdAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'publicConversations', visitorTokenHash), {
-        status: 'waiting_for_owner',
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-
+      const data = await parseJsonResponse<{ error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to send');
+      pendingSendRef.current = null;
       setDraft('');
-      await loadConversation();
+      await loadConversation(undefined, false, 'live');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Send failed');
     } finally {
@@ -338,7 +339,7 @@ export function ConversationPage() {
   };
 
   const isClosed = ['resolved', 'closed', 'expired', 'suspended'].includes(
-    conversation?.status || ''
+    visibleConversation?.status || ''
   );
 
   return (
@@ -414,14 +415,14 @@ export function ConversationPage() {
           </button>
         )}
 
-        {replyBanner && (
+        {visibleReplyBanner && (
           <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2.5 text-xs text-teal-950 shadow-sm">
             <div className="min-w-0">
               <span className="font-bold">Vehicle Owner replied: </span>
-              <span className="truncate">{replyBanner.preview}</span>
+              <span className="truncate">{visibleReplyBanner.preview}</span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {replyBanner.soundBlocked && (
+              {visibleReplyBanner.soundBlocked && (
                 <button
                   type="button"
                   onClick={() => {
@@ -444,11 +445,11 @@ export function ConversationPage() {
           </div>
         )}
 
-        {loading ? (
+        {loadingCurrentConversation ? (
           <div className="h-64 animate-pulse rounded-2xl bg-slate-200" />
-        ) : !conversation ? (
+        ) : !visibleConversation ? (
           <div className="rounded-2xl border border-red-200 bg-white p-6 text-center text-sm text-red-700">
-            {error || 'Conversation not found.'}
+            {visibleError || 'Conversation not found.'}
           </div>
         ) : (
           <>
@@ -456,12 +457,12 @@ export function ConversationPage() {
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="font-display text-base font-bold text-[#0B1D33]">
-                    {conversation.vehicleLabel || 'Vehicle Owner'}
+                    {visibleConversation.vehicleLabel || 'Vehicle Owner'}
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    {conversation.issueCategory} · Status:{' '}
+                    {visibleConversation.issueCategory} · Status:{' '}
                     <strong className="capitalize text-[#0B1D33]">
-                      {conversation.status.replace(/_/g, ' ')}
+                      {visibleConversation.status.replace(/_/g, ' ')}
                     </strong>
                   </p>
                 </div>
@@ -472,8 +473,17 @@ export function ConversationPage() {
               </div>
             </div>
 
+            {nextCursor && (
+              <button
+                type="button"
+                onClick={() => void loadConversation(nextCursorRef.current, true, 'older')}
+                className="mx-auto mt-3 block rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-semibold text-[#475569]"
+              >
+                Load earlier messages
+              </button>
+            )}
             <div className="my-4 flex-1 space-y-3 overflow-y-auto">
-              {messages.map((m) => {
+              {visibleMessages.map((m) => {
                 const isVisitor = m.senderType === 'visitor';
                 return (
                   <div
@@ -483,7 +493,11 @@ export function ConversationPage() {
                     }`}
                   >
                     <span className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B]">
-                      {isVisitor ? 'You (Visitor)' : 'Vehicle Owner'}
+                      {isVisitor
+                        ? 'You (Visitor)'
+                        : m.legacyIdentityVerified === false
+                          ? 'Unverified historical owner message'
+                          : m.senderType === 'system' ? 'CarPing' : 'Vehicle Owner'}
                     </span>
                     <div
                       className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
@@ -492,7 +506,7 @@ export function ConversationPage() {
                           : 'border border-[#E2E8F0] bg-white text-[#0B1D33]'
                       }`}
                     >
-                      {m.message}
+                      {messageText(m)}
                     </div>
                   </div>
                 );
@@ -500,15 +514,15 @@ export function ConversationPage() {
               <div ref={messagesEndRef} />
             </div>
 
-            {error && (
+            {visibleError && (
               <div className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                {error}
+                {visibleError}
               </div>
             )}
 
             {isClosed ? (
               <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 text-center text-xs text-[#64748B]">
-                This issue has been marked as <strong>{conversation.status}</strong>.
+                This issue has been marked as <strong>{visibleConversation.status}</strong>.
               </div>
             ) : (
               <form
@@ -525,7 +539,6 @@ export function ConversationPage() {
                   }}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder="Write an anonymous message..."
-                  maxLength={1000}
                   className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
                 />
                 <button

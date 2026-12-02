@@ -11,14 +11,12 @@ import {
   Send,
   Globe,
 } from 'lucide-react';
-import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { db } from '../../services/firebase.ts';
 import {
   FALLBACK_ISSUE_CATEGORIES,
-  generateIdBrowser,
-  generateSecureTokenBrowser,
   isJsonResponse,
   sha256HexBrowser,
 } from '../../services/tagFallback.ts';
@@ -198,125 +196,7 @@ export function ScanPage() {
         return;
       }
 
-      // Static host fallback: submit alert & create anonymous conversation batch in Cloud Firestore
-      const tokenHash = await sha256HexBrowser(publicToken);
-      const pubSnap = await getDoc(doc(db, 'publicTagIndex', tokenHash));
-      if (!pubSnap.exists() || pubSnap.data().status !== 'active') {
-        throw new Error('This QR tag is inactive or revoked and cannot receive alerts.');
-      }
-      const publicTag = pubSnap.data() as Record<string, unknown>;
-      const tagId = String(publicTag.tagId);
-      const routingSnap = await getDoc(doc(db, 'tagRouting', tagId));
-      if (!routingSnap.exists() || routingSnap.data().status !== 'active') {
-        throw new Error('Vehicle routing is inactive for this tag.');
-      }
-      const routing = routingSnap.data() as Record<string, unknown>;
-
-      const alertId = generateIdBrowser('alt');
-      const conversationId = generateIdBrowser('conv');
-      const messageId = generateIdBrowser('msg');
-      const visitorSecureToken = generateSecureTokenBrowser(24);
-      const visitorTokenHash = await sha256HexBrowser(visitorSecureToken);
-      const vehicleLabel =
-        [publicTag.colour, publicTag.brand, publicTag.model].filter(Boolean).join(' ').trim() ||
-        'Registered Vehicle';
-      const initialText =
-        message.trim() ||
-        `Visitor reported: ${selectedIssue}${gateNumber.trim() ? ` (Gate: ${gateNumber.trim()})` : ''}${parkingSlot.trim() ? ` (Slot: ${parkingSlot.trim()})` : ''}.`;
-
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'alerts', alertId), {
-        alertId,
-        tagId,
-        vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
-        ownerId: String(routing.ownerId),
-        ...(routing.organizationId ? { organizationId: String(routing.organizationId) } : {}),
-        vehicleLabel,
-        issueCategory: selectedIssue,
-        message: initialText.slice(0, 500),
-        ...(gateNumber.trim() ? { gateNumber: gateNumber.trim().slice(0, 40) } : {}),
-        ...(parkingSlot.trim() ? { parkingSlot: parkingSlot.trim().slice(0, 40) } : {}),
-        ...(locationDescription.trim()
-          ? { locationDescription: locationDescription.trim().slice(0, 200) }
-          : {}),
-        urgency,
-        visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
-        conversationId,
-        status: 'new',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'conversations', conversationId), {
-        conversationId,
-        alertId,
-        tagId,
-        vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
-        ownerId: String(routing.ownerId),
-        visitorTokenHash,
-        vehicleLabel,
-        issueCategory: selectedIssue,
-        status: 'waiting_for_owner',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'conversations', conversationId, 'messages', messageId), {
-        messageId,
-        conversationId,
-        senderType: 'visitor',
-        message: initialText.slice(0, 1000),
-        deliveryStatus: 'sent',
-        createdAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'publicConversations', visitorTokenHash), {
-        visitorTokenHash,
-        conversationId,
-        alertId,
-        vehicleLabel,
-        issueCategory: selectedIssue,
-        status: 'waiting_for_owner',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-
-      batch.set(doc(db, 'publicConversations', visitorTokenHash, 'messages', messageId), {
-        messageId,
-        conversationId,
-        senderType: 'visitor',
-        message: initialText.slice(0, 1000),
-        deliveryStatus: 'sent',
-        createdAt: serverTimestamp(),
-      });
-
-      await batch.commit();
-
-      setSubmitted({
-        referenceId: `CP-${alertId.slice(-6).toUpperCase()}`,
-        issueCategory: selectedIssue,
-        submittedAt: new Date().toISOString(),
-        conversationToken: visitorSecureToken,
-        conversationUrl: `/conversation/${visitorSecureToken}`,
-        notificationStatus: {
-          inApp: { status: 'delivered', detail: 'Alert saved to owner dashboard' },
-          email: {
-            status: 'unavailable',
-            detail: 'External email notifications require the backend server.',
-            mode: 'static',
-          },
-          whatsapp: {
-            status: 'unavailable',
-            detail: 'WhatsApp API not configured.',
-            mode: 'unconfigured',
-          },
-          sms: {
-            status: 'unavailable',
-            detail: 'SMS API not configured.',
-            mode: 'unconfigured',
-          },
-        },
-      });
+      throw new Error('CarPing could not reach the alert service. Please retry when connected.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Submission error');
     } finally {

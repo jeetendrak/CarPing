@@ -6,45 +6,13 @@ import {
   isUsingDefaultPinPepper,
   validateActivationPinPepperConfiguration,
 } from './server/services/securityService.ts';
-
-function normalizeOrigin(raw: string): string {
-  try {
-    const u = new URL(raw.trim());
-    return u.origin;
-  } catch {
-    return raw.trim().replace(/\/+$/, '');
-  }
-}
-
-function buildAllowedOrigins(isProd: boolean): Set<string> {
-  const allowed = new Set<string>(['https://carping.learncraft.in']);
-
-  const extraOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  for (const origin of extraOrigins) {
-    allowed.add(normalizeOrigin(origin));
-  }
-
-  if (!isProd) {
-    allowed.add('http://localhost:5173');
-    allowed.add('http://localhost:3000');
-    allowed.add('http://127.0.0.1:5173');
-    allowed.add('http://127.0.0.1:3000');
-    if (process.env.APP_URL) {
-      allowed.add(normalizeOrigin(process.env.APP_URL));
-    }
-  }
-
-  return allowed;
-}
+import { buildAllowedOrigins } from './server/services/corsOrigins.ts';
 
 async function startServer() {
   const app = express();
   const isProd = process.env.NODE_ENV === 'production';
   const PORT = Number(process.env.PORT) || 3000;
-  const allowedOrigins = buildAllowedOrigins(isProd);
+  const allowedOrigins = buildAllowedOrigins(process.env);
 
   validateActivationPinPepperConfiguration();
   if (isProd && isUsingDefaultPinPepper()) {
@@ -62,8 +30,7 @@ async function startServer() {
     res.setHeader('Vary', 'Origin');
 
     if (typeof requestOrigin === 'string' && requestOrigin.length > 0) {
-      const normalized = normalizeOrigin(requestOrigin);
-      if (!allowedOrigins.has(normalized)) {
+      if (!allowedOrigins.has(requestOrigin)) {
         if (req.method === 'OPTIONS') {
           res.status(403).json({ error: 'CORS origin not allowed.' });
           return;
@@ -73,7 +40,7 @@ async function startServer() {
           return;
         }
       } else {
-        res.setHeader('Access-Control-Allow-Origin', normalized);
+        res.setHeader('Access-Control-Allow-Origin', requestOrigin);
         res.setHeader(
           'Access-Control-Allow-Methods',
           'GET, POST, PUT, PATCH, DELETE, OPTIONS'

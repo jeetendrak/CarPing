@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
-    "build": "vite build",
+    "build": "node scripts/build-frontend.mjs",
+    "build:staging": "node scripts/build-frontend.mjs staging",
     "preview": "vite preview",
     "test": "tsx --test server/**/*.test.ts src/**/*.test.ts",
     "test:firestore:integration": "tsx --test server/api/paymentGateway.firestore.integration.ts",

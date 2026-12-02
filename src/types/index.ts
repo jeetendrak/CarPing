@@ -114,6 +114,10 @@ export interface AlertRecord {
 }
 
 export interface ConversationRecord {
+  /**
+   * Legacy Firestore conversation shape. This record includes the visitor token
+   * hash for existing consumers; do not serialize it to browser responses.
+   */
   conversationId: string;
   alertId: string;
   tagId?: string;
@@ -135,14 +139,65 @@ export interface ConversationRecord {
   updatedAt?: unknown;
 }
 
-export interface MessageRecord {
+export type MessageSenderType = 'visitor' | 'owner' | 'system';
+
+export type MessageChannel = 'web' | 'whatsapp';
+
+/** Canonical message stored at conversations/{conversationId}/messages/{messageId}. */
+export type CanonicalMessage = {
   messageId: string;
   conversationId: string;
-  senderType: 'visitor' | 'owner' | 'system';
+  text: string;
+  channel: MessageChannel;
+  /** Firestore server timestamp. Kept unknown to match existing shared timestamp conventions. */
+  createdAt: unknown;
+  schemaVersion: 1;
+} & (
+  | { senderType: 'visitor'; senderId?: never }
+  | { senderType: 'owner'; senderId: string }
+  | { senderType: 'system'; senderId?: never }
+);
+
+/** Browser-safe message shape returned to anonymous visitors. */
+export interface VisitorMessageProjection {
+  messageId: string;
+  conversationId: string;
+  senderType: MessageSenderType;
+  text: string;
+  channel: MessageChannel;
+  createdAt: unknown;
+  schemaVersion: 1;
+}
+
+/** Browser-safe message shape returned to an authenticated conversation owner. */
+export interface OwnerMessageProjection extends VisitorMessageProjection {
+  /** Verified owner UID for owner messages; omitted for visitor messages. */
+  senderId?: string;
+}
+
+/** Minimum public conversation context returned to a visitor through the API. */
+export interface VisitorConversationProjection {
+  conversationId: string;
+  status: ConversationRecord['status'];
+  vehicleLabel?: string;
+  issueCategory?: string;
+}
+
+/**
+ * Legacy Firestore message shape. Existing data uses `message` and may contain
+ * an unconstrained deliveryStatus; retain this type for compatibility reads.
+ */
+export interface LegacyMessageRecord {
+  messageId: string;
+  conversationId: string;
+  senderType: MessageSenderType;
   message: string;
   deliveryStatus?: string;
   createdAt?: unknown;
 }
+
+/** @deprecated Use LegacyMessageRecord for old documents or CanonicalMessage for new messages. */
+export type MessageRecord = LegacyMessageRecord;
 
 export interface HouseholdMember {
   membershipId: string;

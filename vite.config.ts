@@ -3,8 +3,13 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
   return {
+    define: {
+      __CARPING_DEFAULT_API_ORIGIN__: JSON.stringify(
+        mode === 'staging' ? '' : 'https://api.carping.learncraft.in'
+      ),
+    },
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

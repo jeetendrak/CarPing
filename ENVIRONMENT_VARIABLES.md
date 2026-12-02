@@ -1,67 +1,95 @@
-# CarPing Environment Variables Reference
+# CarPing Environment Variables
 
-This document inventories every environment variable and configuration value used across the split CarPing deployment:
-- **Frontend (Static React + Vite)** hosted at `https://carping.learncraft.in` (Hostinger Premium)
-- **Backend (Express + TypeScript)** hosted at `https://api.carping.learncraft.in` (Render Web Service)
+This reference lists variable names and purposes only. Configure secret values in the hosting provider's secret store. Never place server credentials in a `VITE_*` variable; Vite embeds those values in browser assets.
 
-> **Security Rule:** Never place private credentials (`FIREBASE_SERVICE_ACCOUNT_KEY`, `CARPING_PIN_PEPPER`, gateway secrets, SMTP URLs, or `GEMINI_API_KEY`) in any `VITE_*` variable. Vite bundles every `VITE_*` variable into client-side JavaScript inside `dist/`.
+## Public frontend build variables
 
-During PIN-pepper rollout, unset `CARPING_PIN_PEPPER` preserves legacy version 1 verification and generation, with a production warning. Once configured, it must contain at least 32 bytes and new PIN credentials use version 2. Existing credentials without `pinHashVersion` remain version 1; they are not migrated.
+| Name | Purpose | Configuration scope |
+|---|---|---|
+| `VITE_CARPING_ENV` | Selects the staging or production Firebase client configuration. Staging builds require `staging`. | Vercel Preview / Production build environment |
+| `VITE_API_BASE_URL` | Selects the Express API origin used by the frontend. Staging requires the actual staging API origin and rejects the production CarPing API host. | Vercel Preview / Production build environment |
 
----
+For the `meta-webhook-staging` Vercel Preview deployment, configure both variables as Preview-only values. `VITE_API_BASE_URL` must be supplied from the actual Render staging service configuration; this repository intentionally does not invent that hostname. Preview builds fail unless the staging branch and staging variables are selected.
 
-## 1. Environment Variable Matrix
+## Server runtime variables
 
-| Variable Name | Purpose | Required / Optional | Where to Obtain | Scope | Secret or Public | Where Configured |
-|---|---|---|---|---|---|---|
-| `VITE_API_BASE_URL` | Origin of the CarPing Express backend (`https://api.carping.learncraft.in`), without trailing `/` or `/api` | **Required** in production | Your Render custom domain (`https://api.carping.learncraft.in`) | Frontend | Public | GitHub Actions Repository **Variable** (`vars.VITE_API_BASE_URL`) |
-| `NODE_ENV` | Runs Express in production mode (`production`), disabling Vite dev middleware | **Required** | Literal string `production` | Backend | Public | `render.yaml` / Render **Environment** |
-| `PORT` | HTTP listen port for Express (`0.0.0.0`) | Auto-injected by Render (defaults to `3000` locally) | Injected automatically by Render | Backend | Public | Render runtime (optional in `.env`) |
-| `APP_URL` | Canonical frontend origin (`https://carping.learncraft.in`), used for Easebuzz return URLs and CORS | **Required** | Your Hostinger CarPing subdomain (`https://carping.learncraft.in`) | Backend | Public | `render.yaml` / Render **Environment** |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated allowlist of origins permitted to call `/api/*` | **Required** in production | Set to `https://carping.learncraft.in` | Backend | Public | `render.yaml` / Render **Environment** |
-| `FIREBASE_SERVICE_ACCOUNT_KEY` | Single-line JSON credentials for Firebase Admin SDK (Auth verification, user management, Firestore Admin writes) | **Required** in production | Firebase Console → Project Settings → Service Accounts → Generate new private key | Backend | **Secret** | Render **Secret / Env Var** |
-| `CARPING_PIN_PEPPER` | 32+ byte random server-side pepper for hashing physical QR 12-char activation PINs | **Required** in production | Generate locally via `openssl rand -hex 32` | Backend | **Secret** | Render **Secret / Env Var** |
-| `RAZORPAY_KEY_ID` | Razorpay API Key ID (env fallback; also configurable via Super Admin → Payment Gateways UI) | Optional (required if enabling Razorpay via env) | Razorpay Dashboard → Account & Settings → API Keys | Backend | Public/ID | Render **Env Var** or Admin UI |
-| `RAZORPAY_KEY_SECRET` | Razorpay API Key Secret for order creation and signature verification | Optional (required if enabling Razorpay via env) | Razorpay Dashboard → Account & Settings → API Keys | Backend | **Secret** | Render **Secret / Env Var** or Admin UI |
-| `RAZORPAY_WEBHOOK_SECRET` | Secret used to verify `x-razorpay-signature` on `/api/webhooks/razorpay` | Optional (recommended for live Razorpay) | Razorpay Dashboard → Webhooks | Backend | **Secret** | Render **Secret / Env Var** or Admin UI |
-| `CASHFREE_APP_ID` | Cashfree Payment Gateway App ID | Optional (required if enabling Cashfree via env) | Cashfree Merchant Dashboard → Developers → API Keys | Backend | Public/ID | Render **Env Var** or Admin UI |
-| `CASHFREE_SECRET_KEY` | Cashfree Payment Gateway Secret Key | Optional (required if enabling Cashfree via env) | Cashfree Merchant Dashboard → Developers → API Keys | Backend | **Secret** | Render **Secret / Env Var** or Admin UI |
-| `CASHFREE_WEBHOOK_SECRET` | Secret used to verify `x-webhook-signature` on `/api/webhooks/cashfree` | Optional (recommended for live Cashfree) | Cashfree Merchant Dashboard → Developers → Webhooks | Backend | **Secret** | Render **Secret / Env Var** or Admin UI |
-| `EASEBUZZ_KEY` | Easebuzz Merchant Key | Optional (required if enabling Easebuzz via env) | Easebuzz Dashboard → Settings / Integration Keys | Backend | Public/ID | Render **Env Var** or Admin UI |
-| `EASEBUZZ_SALT` | Easebuzz Salt for SHA-512 hash calculation & verification | Optional (required if enabling Easebuzz via env) | Easebuzz Dashboard → Settings / Integration Keys | Backend | **Secret** | Render **Secret / Env Var** or Admin UI |
-| `GOOGLE_UPI_VPA` | Merchant UPI ID (VPA) for Google Pay / Direct UPI QR payments | Optional (required if enabling Direct UPI via env) | Merchant bank / UPI business account | Backend | Public/ID | Render **Env Var** or Admin UI |
-| `GOOGLE_UPI_GATEWAY_KEY` | Optional UPI verification gateway key / merchant token | Optional | UPI aggregator / merchant dashboard | Backend | **Secret** | Render **Secret / Env Var** or Admin UI |
-| `GOOGLE_UPI_MERCHANT_NAME` | Merchant display name on UPI intent/QR | Optional (defaults to `CarPing India`) | Your business / society brand name | Backend | Public | `render.yaml` / Render **Env Var** or Admin UI |
-| `GOOGLE_UPI_MERCHANT_CODE` | 4-digit UPI Merchant Category Code (MCC) | Optional (defaults to `5999`) | Merchant bank / UPI onboarding | Backend | Public | `render.yaml` / Render **Env Var** or Admin UI |
-| `EMAIL_SMTP_URL` | SMTP connection URI (`smtps://user:pass@smtp.hostinger.com:465`) for alert, ticket & invite emails | Optional | Email provider (Hostinger Email, Resend SMTP, Postmark, SES) | Backend | **Secret** | Render **Secret / Env Var** |
-| `EMAIL_FROM` | Sender header (`CarPing Alerts <no-reply@carping.learncraft.in>`) | Optional (defaults to `CarPing Alerts <no-reply@carping.in>`) | Verified sender address on your SMTP provider | Backend | Public | Render **Env Var** |
-| `WHATSAPP_API_TOKEN` | Meta WhatsApp Cloud API permanent/system access token | Optional | Meta for Developers → WhatsApp → API Setup | Backend | **Secret** | Render **Secret / Env Var** |
-| `WHATSAPP_PHONE_NUMBER_ID` | Meta WhatsApp Business Phone Number ID | Optional | Meta for Developers → WhatsApp → API Setup | Backend | Public/ID | Render **Env Var** |
-| `SMS_PROVIDER_API_KEY` | SMS provider API key for owner alert dispatch | Optional | SMS gateway provider (e.g. MSG91 / Twilio / Textlocal) | Backend | **Secret** | Render **Secret / Env Var** |
-| `MASKED_CALLING_PROVIDER` | Masked telephony provider identifier | Optional | Cloud telephony provider (e.g. Exotel / Twilio) | Backend | Public | Render **Env Var** |
-| `MASKED_CALLING_API_KEY` | Masked telephony API credential | Optional | Cloud telephony dashboard | Backend | **Secret** | Render **Secret / Env Var** |
-| `MASKED_CALLING_RELAY_NUMBER` | Virtual relay phone number bridged between visitor and owner | Optional | Cloud telephony dashboard | Backend | Public | Render **Env Var** |
-| `GEMINI_API_KEY` | Reserved server-side Gemini API key (unused at runtime unless future AI features are enabled) | Optional | Google AI Studio | Backend | **Secret** | Render **Secret / Env Var** (if enabled later) |
+| Name | Purpose | Configuration scope |
+|---|---|---|
+| `NODE_ENV` | Selects production server behavior on Render and disables Vite development middleware. | Render runtime |
+| `CARPING_ENV` | Selects and validates the server Firebase environment (`staging` or `production`). | Render runtime |
+| `PORT` | HTTP listen port; normally injected by the hosting platform. | Render runtime |
+| `APP_URL` | Canonical frontend origin used for return links and environment-specific CORS validation. | Render runtime |
+| `CORS_ALLOWED_ORIGINS` | Explicit comma-separated browser origins allowed to call the API. Staging requires HTTPS origins and must include `APP_URL`. | Render runtime |
 
----
+Staging must set `CARPING_ENV` to `staging`, use the staging Firebase client configuration, and configure only staging frontend origins in `APP_URL` and `CORS_ALLOWED_ORIGINS`. Production retains the existing production frontend origin and any explicitly configured HTTPS origins.
 
-## 2. GitHub Actions Variables & Secrets (Frontend CI/CD)
+## Server-only Firebase and security secrets
 
-Configure these in **GitHub Repository → Settings → Secrets and variables → Actions**:
+| Name | Purpose | Configuration scope |
+|---|---|---|
+| `FIREBASE_SERVICE_ACCOUNT_KEY` | Firebase Admin SDK credential used for server-side Auth and Firestore operations. The credential project must match the selected Firebase project. | Render secret store |
+| `CARPING_PIN_PEPPER` | Server-only pepper for activation PIN security; use a unique value of at least 32 bytes per environment. | Render secret store |
+| `META_WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Secret used to verify Meta's webhook subscription challenge. | Render secret store |
+| `META_WHATSAPP_APP_SECRET` | Secret used to verify Meta callback signatures. | Render secret store |
 
-| Name | Type | Purpose | Example / Expected Format |
-|---|---|---|---|
-| `VITE_API_BASE_URL` | **Variable** | Backend API origin baked into frontend build | `https://api.carping.learncraft.in` |
-| `HOSTINGER_SFTP_PORT` | **Variable** (optional) | SSH/SFTP port on Hostinger | `65002` (default used by workflow if omitted) |
-| `HOSTINGER_SFTP_HOST` | **Secret** | Hostinger SSH/SFTP hostname or IP | From Hostinger hPanel → Files → FTP Accounts / SSH Access |
-| `HOSTINGER_SFTP_USER` | **Secret** | Hostinger SFTP username | e.g. `u123456789` |
-| `HOSTINGER_DEPLOY_PATH` | **Secret** | Remote CarPing subdomain directory on Hostinger | `public_html/carping` or `domains/learncraft.in/public_html/carping` (**never** `public_html`) |
-| `HOSTINGER_SFTP_KNOWN_HOSTS` | **Secret** | Hostinger SSH host key fingerprint line(s) for strict verification | Output of `ssh-keyscan -p 65002 <HOSTINGER_SFTP_HOST>` |
-| `HOSTINGER_SFTP_PRIVATE_KEY` | **Secret** (preferred) | OpenSSH private key matching the public key uploaded in Hostinger hPanel | Contents of `~/.ssh/carping_hostinger_deploy` |
-| `HOSTINGER_SFTP_PASSWORD` | **Secret** (fallback only) | SFTP password if not using an SSH key | Set **only** if `HOSTINGER_SFTP_PRIVATE_KEY` is omitted |
+The staging Firebase service account must belong to the staging project. Do not copy production service-account credentials or the production PIN pepper into staging.
 
----
+## Optional payment configuration
 
-## 3. Firebase Client Configuration
+| Name | Purpose |
+|---|---|
+| `RAZORPAY_KEY_ID` | Razorpay account identifier. |
+| `RAZORPAY_KEY_SECRET` | Razorpay order and signature credential. |
+| `RAZORPAY_WEBHOOK_SECRET` | Razorpay callback signature verification. |
+| `CASHFREE_APP_ID` | Cashfree application identifier. |
+| `CASHFREE_SECRET_KEY` | Cashfree API credential. |
+| `CASHFREE_WEBHOOK_SECRET` | Cashfree callback signature verification. |
+| `EASEBUZZ_KEY` | Easebuzz merchant identifier. |
+| `EASEBUZZ_SALT` | Easebuzz request and response signing secret. |
+| `GOOGLE_UPI_VPA` | Merchant UPI address. |
+| `GOOGLE_UPI_GATEWAY_KEY` | Optional UPI verification gateway credential. |
+| `GOOGLE_UPI_MERCHANT_NAME` | Merchant display name. |
+| `GOOGLE_UPI_MERCHANT_CODE` | Merchant category code. |
 
-Public Firebase Web SDK values (Project `gen-lang-client-0377207349`, Firestore database `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b`, Auth domain `gen-lang-client-0377207349.firebaseapp.com`) are stored in `/firebase-applet-config.json`. These are public Firebase client identifiers protected by Firebase Security Rules (`/firestore.rules`) and Firebase Console **Authorized Domains**.
+Payment settings are optional unless the corresponding gateway is enabled. Some gateway settings can also be managed through the server-side admin configuration. Use sandbox credentials for staging payment tests.
+
+## Optional notification configuration
+
+| Name | Purpose | Secret handling |
+|---|---|---|
+| `EMAIL_SMTP_URL` | SMTP connection configuration. | Secret |
+| `EMAIL_FROM` | Email sender identity. | Non-secret configuration |
+| `WHATSAPP_API_TOKEN` | WhatsApp Cloud API access token for outbound provider operations. | Secret |
+| `WHATSAPP_PHONE_NUMBER_ID` | WhatsApp Business phone number identifier. | Non-secret identifier |
+| `SMS_PROVIDER_API_KEY` | SMS provider credential. | Secret |
+| `MASKED_CALLING_PROVIDER` | Masked calling provider selection. | Non-secret configuration |
+| `MASKED_CALLING_API_KEY` | Masked calling provider credential. | Secret |
+| `MASKED_CALLING_RELAY_NUMBER` | Configured masked-call relay number. | Non-secret identifier |
+| `GEMINI_API_KEY` | Reserved server-side AI credential; unused by current runtime paths unless a future feature enables it. | Secret; not currently required |
+
+## Local emulator variables
+
+| Name | Purpose | Safety rule |
+|---|---|---|
+| `FIRESTORE_EMULATOR_HOST` | Directs the server Admin SDK to the local Firestore emulator. | Loopback only; do not set on Render or production. |
+| `FIREBASE_AUTH_EMULATOR_HOST` | Directs the server Admin SDK to the local Auth emulator. | Loopback only; use with the Firestore emulator during local development. |
+
+The browser's local emulator switches are `VITE_USE_FIRESTORE_EMULATOR` and `VITE_USE_FIREBASE_AUTH_EMULATOR`; both are honored only by Vite development builds and must be enabled together. The emulator endpoints are fixed to loopback in source.
+
+## Optional Hostinger frontend deployment credentials
+
+These are used only by the existing GitHub Actions Hostinger workflow, not by Vercel or Render:
+
+| Name | Purpose |
+|---|---|
+| `HOSTINGER_SFTP_PORT` | Optional SSH/SFTP port setting. |
+| `HOSTINGER_SFTP_HOST` | Hostinger SSH/SFTP endpoint. |
+| `HOSTINGER_SFTP_USER` | Hostinger deployment account. |
+| `HOSTINGER_DEPLOY_PATH` | Destination directory for the static frontend. |
+| `HOSTINGER_SFTP_KNOWN_HOSTS` | SSH host key verification data. |
+| `HOSTINGER_SFTP_PRIVATE_KEY` | Preferred SFTP authentication credential. |
+| `HOSTINGER_SFTP_PASSWORD` | Optional alternative SFTP credential. |
+
+## Firebase configuration files
+
+The public browser Firebase settings are stored in `firebase-applet-config.json` and `firebase-applet-config.staging.json`. Server staging selection is controlled by `CARPING_ENV`; browser staging selection is controlled by `VITE_CARPING_ENV` or Vite's staging build mode. Firestore rules and indexes are configured separately from environment variables. See `firebase.json` for deployment mappings and `firebase.emulator.json` for local emulator settings.

@@ -12,6 +12,7 @@ import { useAuth } from './AuthContext.tsx';
 import { useFeatureFlags } from './FeatureFlagsContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../services/firebase.ts';
 import { toEpochMillis } from '../services/tagFallback.ts';
+import { apiFetch, isJsonResponse, parseJsonResponse } from '../services/apiClient.ts';
 import {
   attachAudioUnlockListeners,
   getSoundVolumeStored,
@@ -25,10 +26,25 @@ import {
 } from '../services/notificationSound.ts';
 import type {
   AlertRecord,
-  ConversationRecord,
-  MessageRecord,
   OrganizationMember,
 } from '../types/index.ts';
+
+interface NotificationConversation {
+  conversationId: string;
+  status: string;
+  alertId?: string;
+  vehicleLabel?: string;
+  issueCategory?: string;
+}
+
+interface NotificationMessage {
+  messageId: string;
+  conversationId: string;
+  senderType: 'visitor' | 'owner' | 'system';
+  text?: string;
+  message?: string;
+  createdAt?: unknown;
+}
 
 export interface LiveNotificationItem {
   id: string;
@@ -98,7 +114,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   );
 
   const [orgIds, setOrgIds] = useState<string[]>([]);
-  const [conversations, setConversations] = useState<ConversationRecord[]>([]);
+  const [conversations, setConversations] = useState<NotificationConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
 
   const soundEnabledRef = useRef(soundEnabled);
@@ -328,7 +344,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     [pushNotification]
   );
 
-  // 1. Subscribe to Owner Alerts & Conversations & Organization Memberships
+  // 1. Subscribe to Owner Alerts & Organization Memberships
   useEffect(() => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
@@ -342,16 +358,6 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         );
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'alerts')
-    );
-
-    const unsubConversations = onSnapshot(
-      query(collection(db, 'conversations'), where('ownerId', '==', uid)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as ConversationRecord);
-        list.sort((a, b) => toEpochMillis(b.updatedAt) - toEpochMillis(a.updatedAt));
-        setConversations(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
     );
 
     const unsubOrgMembers = onSnapshot(
@@ -368,10 +374,37 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
     return () => {
       unsubOwnerAlerts();
-      unsubConversations();
       unsubOrgMembers();
     };
   }, [firebaseUser, processAlertSnapshot]);
+
+  // Keep capability hashes out of browser-loaded conversation documents.
+  useEffect(() => {
+    if (!firebaseUser) {
+      setConversations([]);
+      return;
+    }
+    let active = true;
+    const refresh = async () => {
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const response = await apiFetch('/api/conversations', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!isJsonResponse(response)) throw new Error('Conversation service unavailable.');
+        const data = await parseJsonResponse<{ conversations?: NotificationConversation[] }>(response);
+        if (response.ok && active) setConversations(data.conversations || []);
+      } catch {
+        // Existing in-app notifications remain available while the API recovers.
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 10_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [firebaseUser]);
 
   // 2. Subscribe to Organization Alerts for Guards / Org Admins
   const orgIdsKey = orgIds.join(',');
@@ -398,24 +431,24 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const watchedConversations = useMemo(
     () =>
       conversations
-        .filter((c) => c.visitorTokenHash && !['resolved', 'closed', 'expired', 'suspended'].includes(c.status))
+        .filter((c) => !['resolved', 'closed', 'expired', 'suspended'].includes(c.status))
         .slice(0, 12),
     [conversations]
   );
-  const watchedConvKey = watchedConversations.map((c) => c.visitorTokenHash).join(',');
+  const watchedConvKey = watchedConversations.map((c) => c.conversationId).join(',');
 
   useEffect(() => {
     if (!firebaseUser || watchedConversations.length === 0) return;
 
     const unsubs = watchedConversations.map((conv) =>
       onSnapshot(
-        collection(db, 'publicConversations', conv.visitorTokenHash, 'messages'),
+        collection(db, 'conversations', conv.conversationId, 'messages'),
         (snap) => {
-          const list = snap.docs.map((d) => d.data() as MessageRecord);
-          const isInitial = !convMsgsInitializedRef.current.has(conv.visitorTokenHash);
+          const list = snap.docs.map((d) => d.data() as NotificationMessage);
+          const isInitial = !convMsgsInitializedRef.current.has(conv.conversationId);
 
           if (isInitial) {
-            convMsgsInitializedRef.current.add(conv.visitorTokenHash);
+            convMsgsInitializedRef.current.add(conv.conversationId);
             list.forEach((m) => knownMessageIdsRef.current.add(m.messageId));
             return;
           }
@@ -449,7 +482,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
               kind: 'message',
               title: `New Visitor Message`,
               subtitle: [conv.issueCategory, conv.vehicleLabel].filter(Boolean).join(' · '),
-              body: m.message,
+              body: m.text || m.message || '',
               targetPath: `/dashboard/messages?conversationId=${encodeURIComponent(conv.conversationId)}`,
               conversationId: conv.conversationId,
               alertId: conv.alertId,
@@ -462,7 +495,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           handleFirestoreError(
             err,
             OperationType.LIST,
-            `publicConversations/${conv.visitorTokenHash}/messages`
+            `conversations/${conv.conversationId}/messages`
           )
       )
     );
