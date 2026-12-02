@@ -3,7 +3,7 @@ services:
     name: carping-api-staging
     runtime: node
     plan: free
-    branch: phase2/payment-gateway-control
+    branch: meta-webhook-staging
     autoDeploy: false
     buildCommand: npm ci --omit=dev
     startCommand: npm start
@@ -20,4 +20,8 @@ services:
       - key: FIREBASE_SERVICE_ACCOUNT_KEY
         sync: false
       - key: CARPING_PIN_PEPPER
+        sync: false
+      - key: META_WHATSAPP_WEBHOOK_VERIFY_TOKEN
+        sync: false
+      - key: META_WHATSAPP_APP_SECRET
         sync: false

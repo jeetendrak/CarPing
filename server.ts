@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApiRouter } from './server/api/routes.ts';
+import { createMetaWebhookRouter } from './server/api/metaWebhookRoutes.ts';
 import {
   isUsingDefaultPinPepper,
   validateActivationPinPepperConfiguration,
@@ -93,7 +94,7 @@ async function startServer() {
     next();
   });
 
-  // Preserve raw body for Razorpay & Cashfree webhook HMAC verification
+  // Preserve raw body for Razorpay, Cashfree & Meta webhook HMAC verification
   app.use(
     express.json({
       limit: '1mb',
@@ -102,6 +103,9 @@ async function startServer() {
       },
     })
   );
+
+  // Mount dedicated Meta webhook before the broad API router
+  app.use('/api/webhooks/notifications/meta', createMetaWebhookRouter());
 
   // Mount CarPing REST API
   app.use('/api', createApiRouter());
