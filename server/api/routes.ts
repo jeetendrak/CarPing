@@ -39,7 +39,7 @@ import {
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
 import { enforceRateLimits } from './rateLimitResponses.ts';
-import { getRateLimitStoreHealth } from '../services/rateLimitStore.ts';
+import { getRateLimitStoreHealth, runStagingRedisRateLimitDiagnostic } from '../services/rateLimitStore.ts';
 import { createMessageService } from '../services/messageService.ts';
 import { projectConversationStatusToAlert } from '../services/conversationStatusProjection.ts';
 import { sendQrNotificationsBestEffort } from '../services/qrNotificationDelivery.ts';
@@ -240,9 +240,40 @@ async function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFu
   next();
 }
 
-export function createApiRouter() {
+export function createApiRouter(options: { carPingEnvironment?: string } = {}) {
   const router = express.Router();
   const messaging = createMessageService(messageRepository);
+
+  const routerEnvironment = (options.carPingEnvironment ?? process.env.CARPING_ENV ?? '')
+    .trim()
+    .toLowerCase();
+  if (routerEnvironment === 'staging') {
+    router.post(
+      '/admin/diagnostics/rate-limit-redis',
+      requireAuth,
+      requireSuperAdmin,
+      async (_req: AuthedRequest, res: Response) => {
+        const diagnosticId = `rld_${crypto.randomUUID()}`;
+        try {
+          const result = await runStagingRedisRateLimitDiagnostic({ environment: routerEnvironment });
+          res.status(result.passed ? 200 : 503).json({ diagnosticId, ...result });
+        } catch {
+          res.status(503).json({
+            diagnosticId,
+            passed: false,
+            checks: {
+              independentConnections: false,
+              backendReady: false,
+              counterSequence: false,
+              ttlValid: false,
+              keyCleanup: false,
+              connectionsClosed: false,
+            },
+          });
+        }
+      },
+    );
+  }
 
   // Health & Single-Database Firebase Status Report
   router.get('/health', async (_req: Request, res: Response) => {

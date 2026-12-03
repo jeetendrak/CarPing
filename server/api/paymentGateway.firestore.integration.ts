@@ -167,6 +167,7 @@ before(async () => {
     next();
   });
   app.use('/api', createApiRouter());
+  app.use('/production-api', createApiRouter({ carPingEnvironment: 'production' }));
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -328,6 +329,51 @@ test('HTTP gateway admin route allows Super Admin and never returns raw secrets'
   assert.equal(serialized.includes(SECRET_KEY_SENTINEL), false);
   assert.equal(serialized.includes(WEBHOOK_SECRET), false);
   assert.equal(serialized.includes(CASHFREE_WEBHOOK_SECRET), false);
+});
+
+test('HTTP staging Redis diagnostic requires authentication and Super Admin authorization', async () => {
+  const previousRedisUrl = process.env.REDIS_URL;
+  delete process.env.REDIS_URL; // Ensure this auth test cannot connect to any Redis backend.
+  const request = {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ command: 'FLUSHALL', key: 'caller-controlled', script: 'return 1' }),
+  };
+  try {
+    const anonymous = await fetch(`${baseUrl}/admin/diagnostics/rate-limit-redis`, request);
+    assert.equal(anonymous.status, 401);
+
+    const ordinaryAdmin = await fetch(`${baseUrl}/admin/diagnostics/rate-limit-redis`, {
+      ...request,
+      headers: { ...request.headers, authorization: `Bearer ${createIdToken('emulator-ordinary-admin')}` },
+    });
+    assert.equal(ordinaryAdmin.status, 403);
+
+    const superAdmin = await fetch(`${baseUrl}/admin/diagnostics/rate-limit-redis`, {
+      ...request,
+      headers: { ...request.headers, authorization: `Bearer ${createIdToken('emulator-super-admin')}` },
+    });
+    const responseText = await superAdmin.text();
+    assert.equal(superAdmin.status, 503, responseText);
+    assert.equal(responseText.includes('caller-controlled'), false);
+    assert.equal(responseText.includes('FLUSHALL'), false);
+    assert.equal(responseText.includes('return 1'), false);
+    const result = JSON.parse(responseText) as { diagnosticId?: string; passed?: boolean; checks?: Record<string, boolean> };
+    assert.match(result.diagnosticId || '', /^rld_[0-9a-f-]{36}$/);
+    assert.equal(result.passed, false);
+    assert.deepEqual(Object.keys(result.checks || {}).sort(), [
+      'backendReady', 'connectionsClosed', 'counterSequence', 'independentConnections', 'keyCleanup', 'ttlValid',
+    ]);
+  } finally {
+    if (previousRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = previousRedisUrl;
+  }
+});
+
+test('Redis diagnostic route is not registered in a production API router', async () => {
+  const productionUrl = `${new URL(baseUrl).origin}/production-api/admin/diagnostics/rate-limit-redis`;
+  const response = await fetch(productionUrl, { method: 'POST' });
+  assert.equal(response.status, 404);
 });
 
 async function createPendingRazorpayOrder(orderId: string, providerOrderId: string): Promise<void> {

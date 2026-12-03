@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createClient } from 'redis';
 import { resolveCarPingEnvironment } from '../configuration/environment.ts';
 import { createRateLimiter, sha256Hex } from './securityService.ts';
@@ -53,10 +54,134 @@ interface RedisCommandClient {
   connect(): Promise<unknown>;
   ping(): Promise<string>;
   eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
+  del?(key: string): Promise<number>;
   quit(): Promise<unknown>;
 }
 
 export type RedisRateLimitClientFactory = (url: string) => RedisCommandClient;
+
+export interface RedisRateLimitDiagnosticChecks {
+  independentConnections: boolean;
+  backendReady: boolean;
+  counterSequence: boolean;
+  ttlValid: boolean;
+  keyCleanup: boolean;
+  connectionsClosed: boolean;
+}
+
+export interface RedisRateLimitDiagnosticResult {
+  passed: boolean;
+  checks: RedisRateLimitDiagnosticChecks;
+}
+
+const REDIS_DIAGNOSTIC_WINDOW_MS = 30_000;
+
+/**
+ * A fixed, staging-only diagnostic built on the same client configuration and
+ * atomic counter script as application rate limiting. It accepts no key or
+ * command input and never returns backend details.
+ */
+export async function runStagingRedisRateLimitDiagnostic(options: {
+  environment?: string;
+  redisUrl?: string;
+  redisClientFactory?: RedisRateLimitClientFactory;
+} = {}): Promise<RedisRateLimitDiagnosticResult> {
+  const checks: RedisRateLimitDiagnosticChecks = {
+    independentConnections: false,
+    backendReady: false,
+    counterSequence: false,
+    ttlValid: false,
+    keyCleanup: false,
+    connectionsClosed: false,
+  };
+  const environment = (options.environment ?? process.env.CARPING_ENV ?? '').trim().toLowerCase();
+  const rawUrl = options.redisUrl ?? process.env.REDIS_URL;
+  if (environment !== 'staging' || !rawUrl) {
+    checks.keyCleanup = true;
+    checks.connectionsClosed = true;
+    return { passed: false, checks };
+  }
+
+  let firstClient: RedisCommandClient | undefined;
+  let secondClient: RedisCommandClient | undefined;
+  let redisKey: string | undefined;
+  let counterCommandsStarted = false;
+  try {
+    const url = validateRedisUrl(rawUrl);
+    const factory = options.redisClientFactory ?? createDefaultRedisClient;
+    firstClient = factory(url);
+    secondClient = factory(url);
+    checks.independentConnections = firstClient !== secondClient;
+    if (!checks.independentConnections) throw new Error('unavailable');
+
+    const connectionResults = await Promise.allSettled([firstClient.connect(), secondClient.connect()]);
+    if (connectionResults.some((result) => result.status === 'rejected')) throw new Error('unavailable');
+    const pingResults = await Promise.allSettled([firstClient.ping(), secondClient.ping()]);
+    const ready = firstClient.isReady && secondClient.isReady &&
+      pingResults.every((result) => result.status === 'fulfilled' && result.value === 'PONG');
+    checks.backendReady = ready;
+    if (!ready) throw new Error('unavailable');
+
+    // The random logical component is hashed before the dedicated namespace is
+    // used as a Redis key. Neither form is returned or logged.
+    redisKey = `carping:diagnostic:ratelimit:v1:${sha256Hex(randomBytes(32).toString('hex'))}`;
+    counterCommandsStarted = true;
+    const firstReply = await firstClient.eval(REDIS_RATE_LIMIT_SCRIPT, {
+      keys: [redisKey], arguments: [String(REDIS_DIAGNOSTIC_WINDOW_MS)],
+    });
+    const secondReply = await secondClient.eval(REDIS_RATE_LIMIT_SCRIPT, {
+      keys: [redisKey], arguments: [String(REDIS_DIAGNOSTIC_WINDOW_MS)],
+    });
+    const first = parseRedisCounterReply(firstReply);
+    const second = parseRedisCounterReply(secondReply);
+    checks.counterSequence = first.count === 1 && second.count === 2;
+    checks.ttlValid = [first.ttl, second.ttl].every(
+      (ttl) => ttl > 0 && ttl <= REDIS_DIAGNOSTIC_WINDOW_MS,
+    );
+  } catch {
+    // Deliberately omit connection details, credentials and raw Redis errors.
+  } finally {
+    if (redisKey && counterCommandsStarted) {
+      for (const cleanupClient of [firstClient, secondClient]) {
+        if (!cleanupClient?.del) continue;
+        try {
+          const deleted = await cleanupClient.del(redisKey);
+          checks.keyCleanup = deleted === 0 || deleted === 1;
+          if (checks.keyCleanup) break;
+        } catch {
+          // Try the other independent connection if this one has disconnected.
+        }
+      }
+    } else {
+      // No counter could have been created, so there is no temporary key left.
+      checks.keyCleanup = true;
+    }
+
+    const closeResults = await Promise.all([firstClient, secondClient].map(async (client) => {
+      if (!client?.isOpen) return true;
+      try {
+        await client.quit();
+        return !client.isOpen;
+      } catch {
+        return false;
+      }
+    }));
+    checks.connectionsClosed = closeResults.every(Boolean);
+  }
+
+  const passed = Object.values(checks).every(Boolean);
+  return { passed, checks };
+}
+
+function parseRedisCounterReply(reply: unknown): { count: number; ttl: number } {
+  if (!Array.isArray(reply) || reply.length !== 2) throw new Error('unavailable');
+  const count = Number(reply[0]);
+  const ttl = Number(reply[1]);
+  if (!Number.isSafeInteger(count) || count < 1 || !Number.isFinite(ttl)) {
+    throw new Error('unavailable');
+  }
+  return { count, ttl };
+}
 
 export interface RateLimitStoreOptions {
   maxLocalEntries?: number;
