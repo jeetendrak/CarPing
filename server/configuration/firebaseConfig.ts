@@ -4,6 +4,8 @@ import crypto from 'node:crypto';
 import { initializeApp, cert, getApps, type App } from 'firebase-admin/app';
 import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore as getAdminFirestore, type Firestore } from 'firebase-admin/firestore';
+import { resolveCarPingEnvironment } from './environment.ts';
+import { safeErrorSummary } from '../services/safeLogging.ts';
 
 export interface FirebaseAppletConfig {
   projectId: string;
@@ -19,11 +21,7 @@ export interface FirebaseAppletConfig {
 
 export const SINGLE_FIRESTORE_DATABASE_ID = 'ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b';
 
-const carpingEnvironment = (process.env.CARPING_ENV || 'production').trim();
-
-if (!['production', 'staging'].includes(carpingEnvironment)) {
-  throw new Error('[CarPing Security] CARPING_ENV must be production or staging.');
-}
+const carpingEnvironment = resolveCarPingEnvironment(process.env.CARPING_ENV);
 
 export const IS_STAGING_ENVIRONMENT = carpingEnvironment === 'staging';
 
@@ -203,7 +201,7 @@ if (isIsolatedFirestoreEmulatorTest) {
     }
   } catch (err) {
     adminInitError = err instanceof Error ? err.message : 'Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY';
-    console.error('[CarPing] Failed to initialize firebase-admin with service account:', err);
+    console.error('[CarPing] Firebase Admin initialization failed', safeErrorSummary(err));
   }
 }
 
@@ -281,7 +279,7 @@ export async function checkSingleDatabaseHealth(): Promise<{
     adminAuthConfigured: Boolean(adminAuth),
     projectMatch: adminProjectMatch,
     firestoreConnected: cachedDbHealth.connected,
-    ...(cachedDbHealth.connected ? {} : { firestoreError: cachedDbHealth.error || adminInitError || undefined }),
+    ...(cachedDbHealth.connected ? {} : { firestoreError: 'Firestore connectivity check failed.' }),
   };
 }
 

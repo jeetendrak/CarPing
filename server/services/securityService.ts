@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 
+/** Compatibility key for verifying records created before mandatory pepper config. */
 export const LEGACY_ACTIVATION_PIN_PEPPER =
   'carping-default-dev-pepper-change-in-production-32b';
 
@@ -12,6 +13,10 @@ export class ActivationPinPepperConfigurationError extends Error {
   }
 }
 
+function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.CARPING_ENV === 'production';
+}
+
 function getConfiguredPinPepper(): string | undefined {
   const pepper = process.env.CARPING_PIN_PEPPER;
   if (!pepper) return undefined;
@@ -22,7 +27,10 @@ function getConfiguredPinPepper(): string | undefined {
 }
 
 export function validateActivationPinPepperConfiguration(): void {
-  getConfiguredPinPepper();
+  const configured = getConfiguredPinPepper();
+  if (isProductionRuntime() && !configured) {
+    throw new ActivationPinPepperConfigurationError();
+  }
 }
 
 export function isUsingDefaultPinPepper(): boolean {
@@ -60,7 +68,11 @@ export function normalizePin(pinInput: string): string {
 }
 
 export function getActivationPinHashVersion(): ActivationPinHashVersion {
-  return getConfiguredPinPepper() ? 2 : 1;
+  if (getConfiguredPinPepper()) return 2;
+  if (isProductionRuntime()) {
+    throw new ActivationPinPepperConfigurationError();
+  }
+  return 1;
 }
 
 function getPinPepper(version: ActivationPinHashVersion): string {
@@ -117,25 +129,76 @@ export function isActivationCredentialPending(status: unknown): boolean {
   return status === 'pending';
 }
 
-// In-memory rate limiter for anonymous endpoints & failed PIN bursts
-const rateWindows = new Map<string, { count: number; resetAt: number }>();
+export interface RateLimiterOptions {
+  maxEntries?: number;
+  now?: () => number;
+}
 
-export function checkRateLimit(
-  key: string,
-  maxRequests: number,
-  windowMs: number
-): { allowed: boolean; retryAfterSec: number } {
-  const now = Date.now();
-  const entry = rateWindows.get(key);
-  if (!entry || entry.resetAt <= now) {
-    rateWindows.set(key, { count: 1, resetAt: now + windowMs });
-    return { allowed: true, retryAfterSec: 0 };
+/**
+ * Bounded, per-process fixed-window limiter. Keys are hashed before storage so
+ * capabilities and other caller identities are never retained in the map.
+ * This is deliberately not described as cross-instance protection.
+ */
+export function createRateLimiter(options: RateLimiterOptions = {}) {
+  const maxEntries = options.maxEntries ?? 20_000;
+  const now = options.now ?? Date.now;
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new RangeError('Rate limiter capacity must be a positive integer.');
   }
-  if (entry.count >= maxRequests) {
-    return { allowed: false, retryAfterSec: Math.ceil((entry.resetAt - now) / 1000) };
-  }
-  entry.count += 1;
-  return { allowed: true, retryAfterSec: 0 };
+  const windows = new Map<string, { count: number; resetAt: number }>();
+  let calls = 0;
+
+  return {
+    check(key: string, maxRequests: number, windowMs: number) {
+      if (
+        typeof key !== 'string' || key.length < 1 || key.length > 512 ||
+        !Number.isInteger(maxRequests) || maxRequests < 1 ||
+        !Number.isFinite(windowMs) || windowMs < 1
+      ) {
+        return { allowed: false, retryAfterSec: 60 };
+      }
+
+      const currentTime = now();
+      calls += 1;
+      // Bound cleanup work on hot paths while ensuring expired keys are
+      // eventually removed even when their callers never return.
+      if (calls % 64 === 0) {
+        for (const [storedKey, entry] of windows) {
+          if (entry.resetAt <= currentTime) windows.delete(storedKey);
+        }
+      }
+
+      const storedKey = sha256Hex(key);
+      const entry = windows.get(storedKey);
+      if (entry && entry.resetAt > currentTime) {
+        if (entry.count >= maxRequests) {
+          return {
+            allowed: false,
+            retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - currentTime) / 1000)),
+          };
+        }
+        entry.count += 1;
+        return { allowed: true, retryAfterSec: 0 };
+      }
+
+      if (entry) windows.delete(storedKey);
+      if (windows.size >= maxEntries) {
+        for (const [candidateKey, candidate] of windows) {
+          if (candidate.resetAt <= currentTime) windows.delete(candidateKey);
+        }
+        // Preserve active callers' counters. When the bounded store is full,
+        // reject unseen keys instead of evicting live windows and bypassing limits.
+        if (windows.size >= maxEntries) {
+          return { allowed: false, retryAfterSec: 60 };
+        }
+      }
+      windows.set(storedKey, { count: 1, resetAt: currentTime + windowMs });
+      return { allowed: true, retryAfterSec: 0 };
+    },
+    get size() {
+      return windows.size;
+    },
+  };
 }
 
 export function sanitizeText(input: unknown, maxLength: number): string {

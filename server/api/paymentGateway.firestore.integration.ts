@@ -446,16 +446,23 @@ function razorpayFailedPayload(orderId: string, providerOrderId: string, provide
   };
 }
 
-function razorpayCapturedPayload(orderId: string, providerOrderId: string, providerPaymentId: string, currency = 'INR') {
+function razorpayCapturedPayload(
+  orderId: string,
+  providerOrderId: string,
+  providerPaymentId: string,
+  currency = 'INR',
+  amount = 14900,
+  status = 'captured',
+) {
   return {
     event: 'payment.captured',
     payload: {
       payment: { entity: {
         id: providerPaymentId,
         order_id: providerOrderId,
-        amount: 14900,
+        amount,
         currency,
-        status: 'captured',
+        status,
         notes: { carpingOrderId: orderId },
       } },
       order: { entity: {
@@ -515,6 +522,10 @@ test('HTTP Razorpay failed webhook records only a matching failed payment withou
     razorpayFailedPayload(orderId, providerOrderId, providerPaymentId)
   );
   assert.equal(response.status, 200, await response.text());
+  const duplicateResponse = await postRazorpayWebhook(
+    razorpayFailedPayload(orderId, providerOrderId, providerPaymentId)
+  );
+  assert.equal(duplicateResponse.status, 200, await duplicateResponse.text());
   const savedOrder = await db.doc(`orders/${orderId}`).get();
   assert.equal(savedOrder.data()?.paymentStatus, 'pending');
   const failedPayment = await db.doc(`payments/rp_fail_${providerPaymentId}`).get();
@@ -635,6 +646,55 @@ test('HTTP Razorpay webhook rejects currency mismatch without fulfilling the ord
   assert.equal(response.status, 400);
   const savedOrder = await db.doc(`orders/${orderId}`).get();
   assert.equal(savedOrder.data()?.paymentStatus, 'pending');
+});
+
+test('HTTP Razorpay webhook rejects captured amount mismatch without fulfilling the order', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_amount_${suffix}`;
+  const providerOrderId = `order_emulator_amount_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+
+  const response = await postRazorpayWebhook(
+    razorpayCapturedPayload(orderId, providerOrderId, `pay_amount_${suffix}`, 'INR', 14800),
+  );
+  assert.equal(response.status, 400);
+  const savedOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(savedOrder.data()?.paymentStatus, 'pending');
+  assert.equal((await db.collection('qrTags').where('orderId', '==', orderId).get()).size, 0);
+});
+
+test('HTTP Razorpay pending payment callback cannot fulfill or activate an order', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_pending_payment_${suffix}`;
+  const providerOrderId = `order_emulator_pending_payment_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+
+  const response = await postRazorpayWebhook(
+    razorpayCapturedPayload(orderId, providerOrderId, `pay_pending_${suffix}`, 'INR', 14900, 'authorized'),
+  );
+  assert.equal(response.status, 400);
+  const savedOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(savedOrder.data()?.paymentStatus, 'pending');
+  assert.equal(savedOrder.data()?.fulfilmentStatus, 'pending');
+  assert.equal((await db.collection('qrTags').where('orderId', '==', orderId).get()).size, 0);
+});
+
+test('HTTP Razorpay captured webhook replay is idempotent', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = `ord_emulator_replay_${suffix}`;
+  const providerOrderId = `order_emulator_replay_${suffix}`;
+  const providerPaymentId = `pay_emulator_replay_${suffix}`;
+  await createPendingRazorpayOrder(orderId, providerOrderId);
+  const payload = razorpayCapturedPayload(orderId, providerOrderId, providerPaymentId);
+
+  const first = await postRazorpayWebhook(payload);
+  const replay = await postRazorpayWebhook(payload);
+  assert.equal(first.status, 200, await first.text());
+  assert.equal(replay.status, 200, await replay.text());
+  const savedOrder = await db.doc(`orders/${orderId}`).get();
+  assert.equal(savedOrder.data()?.paymentStatus, 'paid');
+  assert.equal(savedOrder.data()?.verifiedProviderPaymentId, providerPaymentId);
+  assert.equal((await db.collection('qrTags').where('orderId', '==', orderId).get()).size, 1);
 });
 
 function cryptoRandomSuffix(): string {

@@ -13,6 +13,8 @@ services:
         value: production
       - key: CARPING_ENV
         value: staging
+      - key: CARPING_RATE_LIMIT_STORE
+        value: local
       - key: APP_URL
         value: https://carping-staging.vercel.app
       - key: CORS_ALLOWED_ORIGINS

@@ -34,10 +34,11 @@ This guide walks through deploying **CarPing** in a split production architectur
    - **Health Check Path:** `/api/health`
 3. In Render Service → **Environment**, set the required secrets (see `ENVIRONMENT_VARIABLES.md` for full details):
    - `NODE_ENV` = `production`
+   - `CARPING_ENV` = `production` (required; there is no implicit environment default)
    - `APP_URL` = `https://carping.learncraft.in`
    - `CORS_ALLOWED_ORIGINS` = `https://carping.learncraft.in`
    - `FIREBASE_SERVICE_ACCOUNT_KEY` = Single-line JSON from Firebase Console → Project Settings → Service Accounts
-   - `CARPING_PIN_PEPPER` = Random 32+ byte secret (`openssl rand -hex 32`)
+   - `CARPING_PIN_PEPPER` = Unique random 32+ byte secret (`openssl rand -hex 32`); production startup fails if missing or shorter than 32 bytes
    - Optional notification/payment env vars (`EMAIL_SMTP_URL`, `EMAIL_FROM`, Razorpay/Cashfree/Easebuzz/Google UPI keys, WhatsApp/SMS/Calling).
 4. Note your Render service hostname (e.g., `carping-api.onrender.com`).
 
@@ -162,3 +163,20 @@ After deploying both Hostinger frontend and Render backend, verify:
 4. **Staging data:** No staging backup or export is confirmed by this repository. Application rollback does not restore Firestore data. Establish the staging data recovery method before tests that create or alter persistent records; do not assume a rollback can undo those writes.
 
 This procedure is for staging only. Existing production rollback instructions above remain unchanged.
+
+## Render Key Value staging setup (manual; adapter implemented)
+
+The Redis-compatible shared limiter is implemented and validated with mocked Redis-client tests. No hosted service or settings were changed by this work. To enable shared counters in staging, create and configure the staging store manually:
+
+1. In the Render Dashboard, select **New** → **Key Value**.
+2. Set the name to `carping-rate-limit` (if available in the workspace).
+3. Select the same workspace and region as `carping-api-staging` so the API can use private networking.
+4. Select the **Free** plan and verify the displayed plan is 25 MB with a 50-connection limit.
+5. Keep external connections disabled. The API should use the internal connection URL.
+6. Review the actual Maxmemory Policy options. Prefer `noeviction` for counters if the option is available; if it is unavailable, pause and review the eviction behavior before relying on the store.
+7. Confirm that Free has no disk-backed persistence. Counters can be lost on restart, maintenance, or upgrade; do not use this plan for production.
+8. Review the configuration, then select **Create Key Value**. This task did not create the service.
+9. When available, open the instance's **Connect** menu and copy its internal connection URL directly into the Render staging API service's secret environment settings. Do not paste it into source, a blueprint, terminal logs, or documentation.
+10. Set `CARPING_RATE_LIMIT_STORE=redis` on the staging API and set `REDIS_URL` to the service's internal connection URL using Render's secret environment editor. Restart/redeploy the staging API through the normal reviewed process, then verify `/api/health` reports the store ready and perform shared-counter checks before relying on distributed limits. The checked-in staging Blueprint remains explicitly `local` so the currently deployed staging service is not broken before this manual setup.
+
+Render documents Free Key Value as 25 MB / 50 connections with no persistence; paid plans support persistence and larger compute plans. Check current plan details and pricing in Render before any production decision. Production must use a paid shared backend and explicitly select Redis; local fallback is rejected at startup. Upgrading the same Free service clears its data, so perform a post-upgrade connectivity, load, persistence, and failure-policy check. No hosted resource, environment variable, or deployment was changed in this task.

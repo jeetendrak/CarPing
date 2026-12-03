@@ -25,6 +25,6 @@ Configure these in `.env` / Cloud Run secrets for production delivery:
 - `FIREBASE_SERVICE_ACCOUNT_KEY` — Firebase Admin SDK service account JSON
 - `CARPING_PIN_PEPPER` — Strong 32+ byte secret pepper for physical PIN hashing
 - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` — Live Razorpay payments
-- `WHATSAPP_API_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` — Official WhatsApp Business API
+- WhatsApp two-way messaging is deferred; the current notification adapter reports unavailable and does not send Cloud API messages.
 - `SMS_PROVIDER_API_KEY`, `EMAIL_SMTP_URL` — SMS & Email providers
 - `MASKED_CALLING_PROVIDER`, `MASKED_CALLING_API_KEY`, `MASKED_CALLING_RELAY_NUMBER` — Masked calling telephony bridge

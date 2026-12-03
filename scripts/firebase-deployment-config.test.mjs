@@ -21,6 +21,16 @@ test('Firebase project aliases have no production default and name staging expli
   assert.equal(Object.hasOwn(config, 'default'), false);
 });
 
+test('Render production requires Redis while staging keeps explicit local limits until KV is enabled', () => {
+  const production = readFileSync(path.join(ROOT, 'render.yaml'), 'utf8');
+  const staging = readFileSync(path.join(ROOT, 'render.staging.yaml'), 'utf8');
+  assert.match(production, /- key: CARPING_ENV\s+value: production/);
+  assert.match(staging, /- key: CARPING_ENV\s+value: staging/);
+  assert.match(production, /- key: CARPING_RATE_LIMIT_STORE\s+value: redis/);
+  assert.match(production, /- key: REDIS_URL\s+sync: false/);
+  assert.match(staging, /- key: CARPING_RATE_LIMIT_STORE\s+value: local/);
+});
+
 test('emulator configuration remains separate and loopback-only', () => {
   const config = JSON.parse(readFileSync(path.join(ROOT, 'firebase.emulator.json'), 'utf8'));
   assert.equal(config.firestore.rules, 'firestore.rules');

@@ -2,11 +2,10 @@ import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApiRouter } from './server/api/routes.ts';
 import { createMetaWebhookRouter } from './server/api/metaWebhookRoutes.ts';
-import {
-  isUsingDefaultPinPepper,
-  validateActivationPinPepperConfiguration,
-} from './server/services/securityService.ts';
+import { validateActivationPinPepperConfiguration } from './server/services/securityService.ts';
+import { closeRateLimitStore, initializeRateLimitStore } from './server/services/rateLimitStore.ts';
 import { buildAllowedOrigins, createCorsMiddleware } from './server/services/corsOrigins.ts';
+import { safeErrorSummary, safeRequestRoute } from './server/services/safeLogging.ts';
 
 async function startServer() {
   const app = express();
@@ -15,11 +14,7 @@ async function startServer() {
   const allowedOrigins = buildAllowedOrigins(process.env);
 
   validateActivationPinPepperConfiguration();
-  if (isProd && isUsingDefaultPinPepper()) {
-    console.warn(
-      '[CarPing] Warning: CARPING_PIN_PEPPER is not set; using fallback pepper. Configure a 32+ byte CARPING_PIN_PEPPER secret in Render.'
-    );
-  }
+  await initializeRateLimitStore(process.env);
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -88,19 +83,33 @@ async function startServer() {
             : 'Internal server error.';
 
     if (status >= 500) {
-      console.error(`[CarPing API Error] ${req.method} ${req.originalUrl}:`, err);
+      console.error('[CarPing API Error]', {
+        method: req.method,
+        route: safeRequestRoute(req.originalUrl),
+        ...safeErrorSummary(err),
+      });
     }
     res.status(status).json({ error: message });
   });
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(
       `CarPing server listening on http://0.0.0.0:${PORT} (mode: ${isProd ? 'production' : 'development'})`
     );
   });
+
+  const shutdown = () => {
+    server.close(() => {
+      void closeRateLimitStore().catch((err) => {
+        console.error('[CarPing] Rate-limit store shutdown failed', safeErrorSummary(err));
+      });
+    });
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start CarPing server:', err);
+  console.error('[CarPing] Server startup failed', safeErrorSummary(err));
   process.exit(1);
 });

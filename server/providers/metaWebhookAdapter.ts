@@ -37,6 +37,12 @@ export function normalizeMetaStatus(status: unknown): MetaDeliveryStatus {
   return 'unknown';
 }
 
+export function hasMetaInboundMessages(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const messages = (value as Record<string, unknown>).messages;
+  return Array.isArray(messages) && messages.length > 0;
+}
+
 export function sanitizeMetaText(input: unknown, maxLength: number): string {
   if (typeof input !== 'string') return '';
   return input.replace(/[<>]/g, '').trim().slice(0, maxLength);

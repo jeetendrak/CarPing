@@ -26,7 +26,6 @@ import {
   type CommitWrite,
 } from '../repositories/firestoreBridge.ts';
 import {
-  checkRateLimit,
   createActivationPinCredentialHash,
   generateActivationPin,
   generateId,
@@ -39,6 +38,8 @@ import {
   verifyActivationPinHash,
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
+import { enforceRateLimits } from './rateLimitResponses.ts';
+import { getRateLimitStoreHealth } from '../services/rateLimitStore.ts';
 import { createMessageService } from '../services/messageService.ts';
 import { projectConversationStatusToAlert } from '../services/conversationStatusProjection.ts';
 import { sendQrNotificationsBestEffort } from '../services/qrNotificationDelivery.ts';
@@ -47,6 +48,7 @@ import {
   MessageRepositoryError,
 } from '../repositories/messageRepository.ts';
 import { ConversationAuthorizationError } from '../services/conversationAuthorization.ts';
+import { safeErrorSummary } from '../services/safeLogging.ts';
 import { MessageValidationError } from '../services/messageValidation.ts';
 import {
   EmailNotificationProvider,
@@ -87,6 +89,18 @@ interface AuthedRequest extends Request {
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;
+}
+
+async function enforceWebhookIngressLimit(
+  req: Request,
+  res: Response,
+  provider: string,
+): Promise<boolean> {
+  return enforceRateLimits(res, [{
+    key: `webhook:${provider}:${req.ip || 'unknown'}`,
+    maxRequests: 300,
+    windowMs: 60 * 1000,
+  }], 'Webhook requests are temporarily limited.');
 }
 
 function timingSafeEqualHex(expectedHex: string, actualHex: string): boolean {
@@ -134,9 +148,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     req.idToken = token;
     next();
   } catch (err) {
-    res.status(401).json({
-      error: err instanceof Error ? err.message : 'Invalid authentication token',
-    });
+    res.status(401).json({ error: 'Invalid authentication token.' });
   }
 }
 
@@ -236,9 +248,10 @@ export function createApiRouter() {
   router.get('/health', async (_req: Request, res: Response) => {
     const isProd = process.env.NODE_ENV === 'production';
 
-    const [firebaseHealth, runtimeGateways] = await Promise.all([
+    const [firebaseHealth, runtimeGateways, rateLimitHealth] = await Promise.all([
       checkSingleDatabaseHealth(),
       getRuntimePaymentGateways(),
+      getRateLimitStoreHealth(),
     ]);
 
     const providerStatuses = getProviderStatuses();
@@ -254,11 +267,12 @@ export function createApiRouter() {
       },
     };
 
-    res.json({
-      status: 'ok',
+    res.status(rateLimitHealth.ready ? 200 : 503).json({
+      status: rateLimitHealth.ready ? 'ok' : 'degraded',
       service: 'CarPing API',
       mode: isProd ? 'production' : 'development',
       firebase: firebaseHealth,
+      rateLimit: rateLimitHealth,
       providers,
       timestamp: new Date().toISOString(),
     });
@@ -594,8 +608,9 @@ export function createApiRouter() {
         role: isSuperAdmin ? 'superadmin' : String(userDoc?.role || 'user'),
       });
     } catch (err) {
+      console.error('[CarPing session sync]', safeErrorSummary(err));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to sync session',
+        error: 'Unable to synchronize the authenticated session.',
       });
     }
   });
@@ -679,16 +694,17 @@ export function createApiRouter() {
   // Anonymous Visitor Alert Submission + Conversation Initialization
   router.post('/scan/:publicToken/alert', async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
-    const publicToken = sanitizeText(req.params.publicToken, 128);
-    const rate = checkRateLimit(`scan_alert:${clientIp}:${publicToken}`, 8, 10 * 60 * 1000);
-    if (!rate.allowed) {
-      res.status(429).json({
-        error: `Too many alerts submitted. Please wait ${rate.retryAfterSec} seconds.`,
-      });
+    const publicToken = req.params.publicToken;
+    if (!/^[a-fA-F0-9]{48}$/.test(publicToken)) {
+      res.status(400).json({ error: 'Invalid QR token format.' });
       return;
     }
-
     const tokenHash = sha256Hex(publicToken);
+    if (!(await enforceRateLimits(res, [
+      { key: `scan_alert_ip:${clientIp}`, maxRequests: 100, windowMs: 10 * 60 * 1000 },
+      { key: `scan_alert:${clientIp}:${tokenHash}`, maxRequests: 8, windowMs: 10 * 60 * 1000 },
+    ], 'Too many alerts submitted. Please try again later.'))) return;
+
     try {
       const publicTag = await getDocByPath(`publicTagIndex/${tokenHash}`);
       if (!publicTag || publicTag.status !== 'active') {
@@ -878,9 +894,23 @@ export function createApiRouter() {
 
   // Anonymous Two-Way Conversation Fetch
   router.get('/conversation/:secureToken', async (req: Request, res: Response) => {
+    const secureToken = req.params.secureToken;
+    if (!/^[a-fA-F0-9]{48}$/.test(secureToken)) {
+      res.status(404).json({ error: 'Conversation unavailable.' });
+      return;
+    }
+    const clientIp = req.ip || 'unknown';
+    if (!(await enforceRateLimits(res, [
+      { key: `visitor_history_ip:${clientIp}`, maxRequests: 300, windowMs: 5 * 60 * 1000 },
+      {
+        key: `visitor_history:${clientIp}:${sha256Hex(secureToken)}`,
+        maxRequests: 120,
+        windowMs: 5 * 60 * 1000,
+      },
+    ], 'Conversation requests are temporarily limited.'))) return;
     try {
       const history = await messaging.getVisitorHistory(
-        req.params.secureToken,
+        secureToken,
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
         req.query.limit,
       );
@@ -894,14 +924,18 @@ export function createApiRouter() {
   router.post('/conversation/:secureToken/messages', async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
     const secureToken = req.params.secureToken;
-    const capabilityScope = sha256Hex(secureToken);
-    const rate = checkRateLimit(`conv_msg:${clientIp}:${capabilityScope}`, 20, 5 * 60 * 1000);
-    if (!rate.allowed) {
-      res.status(429).json({
-        error: `Message rate limit exceeded. Wait ${rate.retryAfterSec}s.`,
-      });
+    if (!/^[a-fA-F0-9]{48}$/.test(secureToken)) {
+      res.status(404).json({ error: 'Conversation unavailable.' });
       return;
     }
+    if (!(await enforceRateLimits(res, [
+      { key: `visitor_message_ip:${clientIp}`, maxRequests: 120, windowMs: 5 * 60 * 1000 },
+      {
+        key: `conv_msg:${clientIp}:${sha256Hex(secureToken)}`,
+        maxRequests: 20,
+        windowMs: 5 * 60 * 1000,
+      },
+    ], 'Message rate limit exceeded.'))) return;
 
     try {
       const result = await messaging.sendVisitorMessage(secureToken, req.body);
@@ -947,11 +981,9 @@ export function createApiRouter() {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const rate = checkRateLimit(`owner_message:${req.user.uid}`, 60, 5 * 60 * 1000);
-    if (!rate.allowed) {
-      res.status(429).json({ error: 'Message rate limit exceeded.' });
-      return;
-    }
+    if (!(await enforceRateLimits(res, [{
+      key: `owner_message:${req.user.uid}`, maxRequests: 60, windowMs: 5 * 60 * 1000,
+    }], 'Message rate limit exceeded.'))) return;
     try {
       const result = await messaging.sendOwnerMessage(
         req.params.conversationId,
@@ -1543,13 +1575,9 @@ export function createApiRouter() {
       return;
     }
 
-    const rate = checkRateLimit(`pin_activate:${user.uid}`, 10, 15 * 60 * 1000);
-    if (!rate.allowed) {
-      res.status(429).json({
-        error: `Too many activation attempts. Try again in ${rate.retryAfterSec} seconds.`,
-      });
-      return;
-    }
+    if (!(await enforceRateLimits(res, [{
+      key: `pin_activate:${user.uid}`, maxRequests: 10, windowMs: 15 * 60 * 1000,
+    }], (retryAfterSec) => `Too many activation attempts. Try again in ${retryAfterSec} seconds.`))) return;
 
     try {
       // Allow pasting full scan URL, publicToken, or tagId
@@ -4030,8 +4058,9 @@ export function createApiRouter() {
         devTestCheckoutAvailable: false,
       });
     } catch (err) {
+      console.error('[CarPing checkout]', safeErrorSummary(err));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Order creation failed',
+        error: 'Order creation failed.',
       });
     }
   });
@@ -4560,14 +4589,16 @@ export function createApiRouter() {
         provisionedTags: fulfilment.provisionedTags,
       });
     } catch (err) {
+      console.error('[CarPing payment verification]', safeErrorSummary(err));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Payment verification failed',
+        error: 'Payment verification failed.',
       });
     }
   });
 
   // Razorpay Webhook Handler with Raw-Body HMAC Verification & Idempotent Reconciliation
   router.post('/webhooks/razorpay', async (req: RawBodyRequest, res: Response) => {
+    if (!(await enforceWebhookIngressLimit(req, res, 'razorpay'))) return;
     const signature = String(req.headers['x-razorpay-signature'] || '');
     if (!Buffer.isBuffer(req.rawBody) || req.rawBody.length === 0) {
       res.status(400).json({ error: 'Raw webhook body is unavailable; signature verification cannot proceed.' });
@@ -4729,39 +4760,54 @@ export function createApiRouter() {
           0,
           120
         );
-        const existingFail = await getDocByPath(`payments/${paymentId}`);
-        if (!existingFail) {
-          await commitWrites([
-            {
-              docPath: `payments/${paymentId}`,
-              data: {
-                paymentId,
-                orderId: carpingOrderId,
-                userId: String(order.userId),
-                provider: 'razorpay',
-                providerOrderId,
-                providerPaymentId,
-                amount: Number(order.totalAmount || 0),
-                currency: 'INR',
-                status: 'failed',
-                mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
-                createdAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-            },
-          ]);
-        }
+        const paymentRef = getAdminDb()!.doc(`payments/${paymentId}`);
+        await getAdminDb()!.runTransaction(async (transaction) => {
+          const existing = await transaction.get(paymentRef);
+          if (existing.exists) {
+            const saved = existing.data() as Record<string, unknown>;
+            if (
+              saved.orderId !== carpingOrderId ||
+              saved.provider !== 'razorpay' ||
+              saved.providerOrderId !== providerOrderId ||
+              saved.providerPaymentId !== providerPaymentId ||
+              saved.status !== 'failed' ||
+              saved.userId !== String(order.userId) ||
+              Number(saved.amount) !== Number(order.totalAmount || 0) ||
+              saved.currency !== 'INR' ||
+              saved.mode !== (order.paymentGatewayMode === 'live' ? 'production' : 'test')
+            ) {
+              throw new Error('Failed payment record conflicts with another provider event.');
+            }
+            return;
+          }
+          transaction.create(paymentRef, {
+            paymentId,
+            orderId: carpingOrderId,
+            userId: String(order.userId),
+            provider: 'razorpay',
+            providerOrderId,
+            providerPaymentId,
+            amount: Number(order.totalAmount || 0),
+            currency: 'INR',
+            status: 'failed',
+            mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
+            createdAt: FieldValue.serverTimestamp(),
+          });
+        });
       }
 
       res.json({ received: true, event });
     } catch (err) {
+      console.error('[CarPing Razorpay webhook]', safeErrorSummary(err));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Webhook processing failed',
+        error: 'Webhook processing failed.',
       });
     }
   });
 
   // Easebuzz callback verification
   router.post('/webhooks/easebuzz', async (req: Request, res: Response) => {
+    if (!(await enforceWebhookIngressLimit(req, res, 'easebuzz'))) return;
     try {
       const body = req.body || {};
       const txnid = sanitizeText(body.txnid, 128);
@@ -4836,14 +4882,16 @@ export function createApiRouter() {
       });
       res.json({ received: true, orderId: txnid, alreadyPaid: result.alreadyPaid });
     } catch (err) {
+      console.error('[CarPing Easebuzz callback]', safeErrorSummary(err));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Easebuzz callback processing failed',
+        error: 'Easebuzz callback processing failed.',
       });
     }
   });
 
   // Cashfree Webhook Handler with HMAC Signature Verification
   router.post('/webhooks/cashfree', async (req: RawBodyRequest, res: Response) => {
+    if (!(await enforceWebhookIngressLimit(req, res, 'cashfree'))) return;
     const timestamp = String(req.headers['x-webhook-timestamp'] || '');
     const signature = String(req.headers['x-webhook-signature'] || '');
     if (!Buffer.isBuffer(req.rawBody) || req.rawBody.length === 0) {
@@ -4964,8 +5012,9 @@ export function createApiRouter() {
 
       res.json({ received: true, status: paymentStatus });
     } catch (err) {
+      console.error('[CarPing Cashfree webhook]', safeErrorSummary(err));
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Cashfree webhook processing failed',
+        error: 'Cashfree webhook processing failed.',
       });
     }
   });
@@ -5013,13 +5062,9 @@ export function createApiRouter() {
   router.post('/invitations/send-email', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
     const idToken = req.idToken!;
-    const rate = checkRateLimit(`invite_email:${user.uid}`, 15, 10 * 60 * 1000);
-    if (!rate.allowed) {
-      res.status(429).json({
-        error: `Too many invitation emails sent. Wait ${rate.retryAfterSec} seconds.`,
-      });
-      return;
-    }
+    if (!(await enforceRateLimits(res, [{
+      key: `invite_email:${user.uid}`, maxRequests: 15, windowMs: 10 * 60 * 1000,
+    }], (retryAfterSec) => `Too many invitation emails sent. Wait ${retryAfterSec} seconds.`))) return;
 
     const recipientEmail = sanitizeText(req.body?.recipientEmail, 200).toLowerCase();
     const inviteType = req.body?.inviteType === 'organization' ? 'organization' : 'household';
@@ -5961,13 +6006,9 @@ export function createApiRouter() {
       return;
     }
 
-    const rate = checkRateLimit(`society_req:${user.uid}`, 10, 15 * 60 * 1000);
-    if (!rate.allowed) {
-      res.status(429).json({
-        error: `Too many requests submitted. Please wait ${rate.retryAfterSec} seconds.`,
-      });
-      return;
-    }
+    if (!(await enforceRateLimits(res, [{
+      key: `society_req:${user.uid}`, maxRequests: 10, windowMs: 15 * 60 * 1000,
+    }], (retryAfterSec) => `Too many requests submitted. Please wait ${retryAfterSec} seconds.`))) return;
 
     const societyName = sanitizeText(req.body?.societyName, 180);
     const area = sanitizeText(req.body?.area, 120);

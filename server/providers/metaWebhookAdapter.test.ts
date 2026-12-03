@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import {
   normalizeMetaStatus,
+  hasMetaInboundMessages,
   verifyMetaWebhookSignature,
   verifyMetaWebhookToken,
 } from './metaWebhookAdapter.ts';
@@ -23,4 +24,11 @@ test('Meta webhook verification token comparison and status normalization are co
   assert.equal(verifyMetaWebhookToken('test-token', ''), false);
   assert.equal(normalizeMetaStatus('delivered'), 'delivered');
   assert.equal(normalizeMetaStatus('read'), 'unknown');
+});
+
+test('inbound WhatsApp messages are detectable so deferred events are not silently reported processed', () => {
+  assert.equal(hasMetaInboundMessages({ messages: [{ id: 'wamid.test' }] }), true);
+  assert.equal(hasMetaInboundMessages({ messages: [] }), false);
+  assert.equal(hasMetaInboundMessages({ statuses: [{ id: 'wamid.test' }] }), false);
+  assert.equal(hasMetaInboundMessages(null), false);
 });

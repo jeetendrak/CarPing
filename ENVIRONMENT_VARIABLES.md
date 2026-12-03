@@ -16,23 +16,27 @@ For the `meta-webhook-staging` Vercel Preview deployment, configure both variabl
 | Name | Purpose | Configuration scope |
 |---|---|---|
 | `NODE_ENV` | Selects production server behavior on Render and disables Vite development middleware. | Render runtime |
-| `CARPING_ENV` | Selects and validates the server Firebase environment (`staging` or `production`). | Render runtime |
+| `CARPING_ENV` | Explicitly selects and validates the server Firebase environment (`staging` or `production`); startup fails if absent or invalid. | Render runtime |
 | `PORT` | HTTP listen port; normally injected by the hosting platform. | Render runtime |
 | `APP_URL` | Canonical frontend origin used for return links and environment-specific CORS validation. | Render runtime |
 | `CORS_ALLOWED_ORIGINS` | Explicit comma-separated browser origins allowed to call the API. Staging requires HTTPS origins and must include `APP_URL`. | Render runtime |
+| `CARPING_RATE_LIMIT_STORE` | Explicitly selects `local` or `redis`. Production startup requires `redis`; local development and temporary staging may explicitly use `local`. | Render runtime |
+| `REDIS_URL` | Redis/Valkey connection URL for shared rate-limit counters. Required when `CARPING_RATE_LIMIT_STORE=redis`; keep it in the hosting secret store and never log it. | Render secret store |
 
-Staging must set `CARPING_ENV` to `staging`, use the staging Firebase client configuration, and configure only staging frontend origins in `APP_URL` and `CORS_ALLOWED_ORIGINS`. Production retains the existing production frontend origin and any explicitly configured HTTPS origins.
+Every deployed service must set `CARPING_ENV` explicitly. Staging must set it to `staging`, use the staging Firebase client configuration, and configure only staging frontend origins in `APP_URL` and `CORS_ALLOWED_ORIGINS`. Production must set it to `production` and retain the existing production frontend origin plus only explicitly approved HTTPS origins. There is no production default.
 
 ## Server-only Firebase and security secrets
 
 | Name | Purpose | Configuration scope |
 |---|---|---|
 | `FIREBASE_SERVICE_ACCOUNT_KEY` | Firebase Admin SDK credential used for server-side Auth and Firestore operations. The credential project must match the selected Firebase project. | Render secret store |
-| `CARPING_PIN_PEPPER` | Server-only pepper for activation PIN security; use a unique value of at least 32 bytes per environment. | Render secret store |
+| `CARPING_PIN_PEPPER` | Required server-only pepper for new activation PIN hashes; use a unique value of at least 32 bytes per environment. Production startup fails if it is missing or weak. | Render secret store |
 | `META_WHATSAPP_WEBHOOK_VERIFY_TOKEN` | Secret used to verify Meta's webhook subscription challenge. | Render secret store |
 | `META_WHATSAPP_APP_SECRET` | Secret used to verify Meta callback signatures. | Render secret store |
 
 The staging Firebase service account must belong to the staging project. Do not copy production service-account credentials or the production PIN pepper into staging.
+
+Legacy activation credentials with hash version 1 remain verifiable with the compatibility key embedded for that legacy format. New production credentials use version 2 and require the configured pepper. Keep the legacy verifier until existing records have been safely migrated or retired.
 
 ## Optional payment configuration
 
@@ -59,7 +63,7 @@ Payment settings are optional unless the corresponding gateway is enabled. Some 
 |---|---|---|
 | `EMAIL_SMTP_URL` | SMTP connection configuration. | Secret |
 | `EMAIL_FROM` | Email sender identity. | Non-secret configuration |
-| `WHATSAPP_API_TOKEN` | WhatsApp Cloud API access token for outbound provider operations. | Secret |
+| `WHATSAPP_API_TOKEN` | Reserved for a future WhatsApp Cloud API sender; outbound WhatsApp chat is currently unimplemented and reported unavailable. | Secret |
 | `WHATSAPP_PHONE_NUMBER_ID` | WhatsApp Business phone number identifier. | Non-secret identifier |
 | `SMS_PROVIDER_API_KEY` | SMS provider credential. | Secret |
 | `MASKED_CALLING_PROVIDER` | Masked calling provider selection. | Non-secret configuration |
@@ -93,3 +97,11 @@ These are used only by the existing GitHub Actions Hostinger workflow, not by Ve
 ## Firebase configuration files
 
 The public browser Firebase settings are stored in `firebase-applet-config.json` and `firebase-applet-config.staging.json`. Server staging selection is controlled by `CARPING_ENV`; browser staging selection is controlled by `VITE_CARPING_ENV` or Vite's staging build mode. Firestore rules and indexes are configured separately from environment variables. See `firebase.json` for deployment mappings and `firebase.emulator.json` for local emulator settings.
+
+## Rate limiting operations
+
+The application selects its rate-limit store explicitly through `CARPING_RATE_LIMIT_STORE`. `local` uses the bounded, expiring in-process adapter and is permitted only for local development and explicitly temporary staging. It does not share counters across instances or restarts. `redis` uses the shared Redis-compatible store and is required in production; startup fails if the production selector or `REDIS_URL` is missing or unsafe. The production Render Blueprint selects Redis and declares `REDIS_URL` as a non-synced secret. The staging Blueprint remains on local mode until an operator creates and configures a staging Key Value service, so current staging behavior is not changed by this source update.
+
+Redis counters use an atomic Lua increment/expiry operation and versioned SHA-256-derived keys (`carping:ratelimit:v1:<sha256(logical-key)>`). The client has bounded queue, timeout and reconnect settings. It never logs connection details. If Redis is unavailable, protected requests fail closed with a stable 503; `/api/health` reports only store mode and readiness. Preserve the current route thresholds and window durations.
+
+The approved Render Key Value Free plan is for staging/testing only (25 MB, 50 connections, no disk persistence). Treat counters as disposable because restart, maintenance or plan upgrade may clear them. Use the same-region internal URL and keep external connections disabled. Production requires a paid shared backend. A real Redis/Valkey integration test remains an operational validation item; current adapter tests use a mocked Redis client.

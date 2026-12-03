@@ -16,7 +16,7 @@ export interface NotificationPayload {
 export interface ProviderResult {
   channel: 'in_app' | 'email' | 'whatsapp' | 'sms' | 'masked_call';
   configured: boolean;
-  mode: 'live' | 'dev_simulated' | 'unconfigured';
+  mode: 'live' | 'dev_simulated' | 'unconfigured' | 'unimplemented';
   status: 'delivered' | 'queued' | 'simulated' | 'unavailable' | 'failed';
   detail: string;
 }
@@ -356,9 +356,9 @@ export const WhatsAppNotificationProvider = {
     return {
       channel: 'whatsapp',
       configured: true,
-      mode: 'live',
-      status: 'queued',
-      detail: 'WhatsApp Business notification queued.',
+      mode: 'unimplemented',
+      status: 'unavailable',
+      detail: 'WhatsApp Cloud API delivery is not implemented.',
     };
   },
 };

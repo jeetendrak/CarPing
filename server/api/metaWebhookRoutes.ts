@@ -1,11 +1,13 @@
 import express, { type Express, type Request, type Response } from 'express';
 import {
   normalizeMetaStatus,
+  hasMetaInboundMessages,
   sanitizeMetaText,
   verifyMetaWebhookSignature,
   verifyMetaWebhookToken,
 } from '../providers/metaWebhookAdapter.ts';
 import { applyMetaProviderStatus } from '../repositories/metaNotificationRepository.ts';
+import { enforceRateLimits } from './rateLimitResponses.ts';
 
 export const META_WEBHOOK_MOUNT_PATH = '/api/webhooks/notifications/meta';
 
@@ -36,6 +38,11 @@ export function createMetaWebhookRouter(): express.Router {
   });
 
   router.post('/', async (req: RawBodyRequest, res: Response) => {
+    if (!(await enforceRateLimits(res, [{
+      key: `webhook:meta:${req.ip || 'unknown'}`,
+      maxRequests: 300,
+      windowMs: 60 * 1000,
+    }], 'Webhook requests are temporarily limited.'))) return;
     const appSecret = process.env.META_WHATSAPP_APP_SECRET || '';
     if (
       !req.rawBody ||
@@ -76,6 +83,7 @@ export function createMetaWebhookRouter(): express.Router {
       }
 
       const outcomes: string[] = [];
+      let unsupportedInboundMessages = false;
       for (const entry of entries) {
         const changes = entry.changes as unknown[];
         if (changes.some((change) => !change || typeof change !== 'object' || Array.isArray(change))) {
@@ -87,6 +95,12 @@ export function createMetaWebhookRouter(): express.Router {
           if (!value || typeof value !== 'object' || Array.isArray(value)) {
             res.status(400).json({ error: 'Malformed Meta callback change value.' });
             return;
+          }
+          if (hasMetaInboundMessages(value)) {
+            // This release does not support inbound WhatsApp chat. Acknowledge
+            // receipt transparently to avoid provider retry storms, but report
+            // zero processed messages and an explicit unsupported flag.
+            unsupportedInboundMessages = true;
           }
           const rawStatuses = (value as Record<string, unknown>).statuses;
           if (rawStatuses === undefined) continue;
@@ -115,7 +129,11 @@ export function createMetaWebhookRouter(): express.Router {
         }
       }
 
-      res.json({ received: true, processed: outcomes.length });
+      res.json({
+        received: true,
+        processed: outcomes.length,
+        ...(unsupportedInboundMessages ? { unsupportedInboundMessages: true } : {}),
+      });
     } catch {
       res.status(500).json({ error: 'Notification callback processing failed.' });
     }

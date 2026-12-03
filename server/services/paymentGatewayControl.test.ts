@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
+import type { StoredGatewayEntry } from './platformConfig.ts';
+if (!process.env.CARPING_ENV) process.env.CARPING_ENV = 'staging';
+const {
   isGatewayConfigured,
   resolveActiveGateway,
   maskSecret,
   createCredentialVersionId,
   isPendingPaymentOrder,
   isSuperAdminRole,
-  type StoredGatewayEntry,
-} from './platformConfig.ts';
-import {
+} = await import('./platformConfig.ts');
+const {
   buildCredentialAuditMetadata,
   resolveHistoricalCredential,
   validateSavedProviderOrderId,
   validateEasebuzzTransactionContext,
   validateWebhookIdentifiers,
-} from './paymentSecurity.ts';
+} = await import('./paymentSecurity.ts');
 import { InMemoryFulfilmentClaimStore } from './paymentFulfilmentConcurrency.ts';
 import type { PaymentGatewayId } from '../../src/types/index.ts';
 
