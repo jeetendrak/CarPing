@@ -13,14 +13,6 @@ import {
 } from 'firebase/firestore';
 import productionFirebaseConfig from '../../firebase-applet-config.json';
 import stagingFirebaseConfig from '../../firebase-applet-config.staging.json';
-import { buildBackendEndpointUrl } from './apiClient.ts';
-import { invokeStagingRedisDiagnostic } from './stagingRedisDiagnostic.ts';
-
-declare global {
-  interface Window {
-    __carpingRunStagingRedisDiagnostic?: () => Promise<unknown>;
-  }
-}
 
 // Vite defines import.meta.env in the browser build.
 // Node.js test execution through tsx may not provide it.
@@ -92,22 +84,6 @@ if (useLocalFirestoreEmulator) {
 }
 
 export const auth = getAuth(app);
-
-// Temporary staging-only DevTools entry point. The ID token remains local to
-// this call and is sent only in the Authorization header to the staging API.
-if (isStagingBuild && typeof window !== 'undefined') {
-  Object.defineProperty(window, '__carpingRunStagingRedisDiagnostic', {
-    configurable: true,
-    enumerable: false,
-    value: () => invokeStagingRedisDiagnostic(auth.currentUser, async (idToken) => {
-      const response = await fetch(buildBackendEndpointUrl('/admin/diagnostics/rate-limit-redis'), {
-        method: 'POST',
-        headers: { authorization: `Bearer ${idToken}` },
-      });
-      return response.json();
-    }),
-  });
-}
 
 if (useLocalAuthEmulator) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099');
