@@ -1,9 +1,7 @@
-import { resolveVercelOutputDirectory } from './scripts/vercel-output-directory.mjs';
-
 export const config = {
-  buildCommand: 'npm run build',
+  buildCommand: 'npm run build && node scripts/prepare-vercel-output.mjs',
   installCommand: 'npm ci',
-  outputDirectory: resolveVercelOutputDirectory(process.env),
+  outputDirectory: 'dist',
   rewrites: [
     {
       source: '/(.*)',

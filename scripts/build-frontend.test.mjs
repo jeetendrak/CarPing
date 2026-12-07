@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { resolveVercelOutputDirectory } from './vercel-output-directory.mjs';
+import { prepareVercelOutput } from './prepare-vercel-output.mjs';
 import {
   prepareStaticArtifact,
   resolveFrontendBuildMode,
@@ -15,6 +15,15 @@ const stagingEnvironment = {
   VITE_CARPING_ENV: 'staging',
   VITE_API_BASE_URL: 'https://api.example.test',
 };
+
+test('Vercel outputDirectory is a static dist literal with the existing build and SPA rewrite', () => {
+  const config = readFileSync(new URL('../vercel.ts', import.meta.url), 'utf8');
+  assert.match(config, /outputDirectory:\s*'dist'/);
+  assert.doesNotMatch(config, /outputDirectory:\s*[^'"\n]*\(/);
+  assert.match(config, /installCommand:\s*'npm ci'/);
+  assert.match(config, /buildCommand:\s*'npm run build && node scripts\/prepare-vercel-output\.mjs'/);
+  assert.match(config, /destination:\s*'\/index\.html'/);
+});
 
 test('production build remains the default and keeps production selection explicit when provided', () => {
   assert.equal(resolveFrontendBuildMode(undefined, {}), 'production');
@@ -58,19 +67,67 @@ test('Vercel Preview must use staging variables on the staging branch', () => {
   }), /cannot run as a Vercel production deployment/);
 });
 
-test('Vercel publishes staging output only for the staging branch Preview', () => {
-  assert.equal(resolveVercelOutputDirectory({
-    VERCEL_ENV: 'production',
-    VERCEL_GIT_COMMIT_REF: 'main',
-  }), 'dist');
-  assert.equal(resolveVercelOutputDirectory({
-    VERCEL_ENV: 'preview',
-    VERCEL_GIT_COMMIT_REF: 'meta-webhook-staging',
-  }), 'dist-staging');
-  assert.equal(resolveVercelOutputDirectory({
-    VERCEL_ENV: 'preview',
-    VERCEL_GIT_COMMIT_REF: 'another-branch',
-  }), 'dist');
+test('Vercel Production keeps its production artifact in dist', () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'carping-vercel-production-'));
+  try {
+    const production = path.join(tempRoot, 'dist');
+    const staging = path.join(tempRoot, 'dist-staging');
+    mkdirSync(production, { recursive: true });
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(path.join(production, 'index.html'), 'production artifact');
+    writeFileSync(path.join(staging, 'index.html'), 'staging artifact');
+
+    assert.equal(prepareVercelOutput({ VERCEL: '1', VERCEL_ENV: 'production' }, tempRoot), false);
+    assert.equal(readFileSync(path.join(production, 'index.html'), 'utf8'), 'production artifact');
+    assert.equal(readFileSync(path.join(staging, 'index.html'), 'utf8'), 'staging artifact');
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('Vercel staging Preview copies only the completed staging artifact into dist', () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'carping-vercel-preview-'));
+  try {
+    const production = path.join(tempRoot, 'dist');
+    const staging = path.join(tempRoot, 'dist-staging');
+    mkdirSync(production, { recursive: true });
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(path.join(production, 'index.html'), 'old production artifact');
+    writeFileSync(path.join(production, 'production-only.txt'), 'must not leak to Preview');
+    writeFileSync(path.join(staging, 'index.html'), 'staging artifact');
+    writeFileSync(path.join(staging, 'staging-only.txt'), 'staging content');
+
+    assert.equal(prepareVercelOutput({
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_GIT_COMMIT_REF: 'meta-webhook-staging',
+    }, tempRoot), true);
+    assert.equal(readFileSync(path.join(production, 'index.html'), 'utf8'), 'staging artifact');
+    assert.equal(existsSync(path.join(production, 'staging-only.txt')), true);
+    assert.equal(existsSync(path.join(production, 'production-only.txt')), false);
+    assert.equal(readFileSync(path.join(staging, 'index.html'), 'utf8'), 'staging artifact');
+    assert.equal(existsSync(path.join(staging, 'staging-only.txt')), true);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('local staging builds never copy into or replace production dist', () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'carping-local-staging-'));
+  try {
+    const production = path.join(tempRoot, 'dist');
+    const staging = path.join(tempRoot, 'dist-staging');
+    mkdirSync(production, { recursive: true });
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(path.join(production, 'index.html'), 'local production artifact');
+    writeFileSync(path.join(staging, 'index.html'), 'local staging artifact');
+
+    assert.equal(prepareVercelOutput({ VITE_CARPING_ENV: 'staging' }, tempRoot), false);
+    assert.equal(readFileSync(path.join(production, 'index.html'), 'utf8'), 'local production artifact');
+    assert.equal(readFileSync(path.join(staging, 'index.html'), 'utf8'), 'local staging artifact');
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test('static artifact preparation removes workspace attachments but preserves application assets', () => {
