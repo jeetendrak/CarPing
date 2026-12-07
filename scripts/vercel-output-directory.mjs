@@ -5,15 +5,3 @@ export function resolveVercelOutputDirectory(environment = process.env) {
     ? 'dist-staging'
     : 'dist';
 }
-
-export const config = {
-  buildCommand: 'npm run build',
-  installCommand: 'npm ci',
-  outputDirectory: resolveVercelOutputDirectory(),
-  rewrites: [
-    {
-      source: '/(.*)',
-      destination: '/index.html',
-    },
-  ],
-};

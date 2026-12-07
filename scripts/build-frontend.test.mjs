@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { resolveVercelOutputDirectory } from '../vercel.mjs';
+import { resolveVercelOutputDirectory } from './vercel-output-directory.mjs';
 import {
   prepareStaticArtifact,
   resolveFrontendBuildMode,
