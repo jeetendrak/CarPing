@@ -103,7 +103,7 @@ function createFakeDb(options: {
           return { docs: afterCursor.slice(0, requestedLimit) };
         },
       };
-      assert.match(path, /^(?:conversations(?:\/[A-Za-z0-9_-]+\/messages)?|publicConversations\/[a-f0-9]{64}(?:\/messages)?|privateMessageIdempotency\/idem_[a-f0-9]{64})$/);
+      assert.match(path, /^(?:conversations(?:\/[A-Za-z0-9_-]+\/messages)?|publicConversations\/[a-f0-9]{64}(?:\/messages)?|privateMessageIdempotency\/idem_[a-f0-9]{64}|privatePushOutbox\/push_[a-f0-9]{64})$/);
       return query;
     },
     async runTransaction<T>(callback: (transaction: unknown) => Promise<T>): Promise<T> {
@@ -347,6 +347,43 @@ test('performs a successful read-before-write transaction through the mock adapt
   assert.equal(fake.writePaths.length, 2);
 });
 
+test('creates a validated private push outbox job within the message transaction', async () => {
+  const fake = createFakeDb();
+  const expiresAt = new Date('2026-12-13T00:00:00.000Z');
+  await repository(fake).runMessageTransaction(async (tx) => {
+    tx.createPrivatePushOutboxJob({
+      jobId: `push_${'a'.repeat(64)}`,
+      conversationId: 'conv_test_01',
+      messageId: 'msg_test_01',
+      expiresAt,
+    });
+  });
+  assert.deepEqual(fake.writePaths, [`privatePushOutbox/push_${'a'.repeat(64)}`]);
+  assert.equal(fake.writePayloads[0].status, 'pending');
+  assert.equal(fake.writePayloads[0].conversationId, 'conv_test_01');
+  assert.equal(fake.writePayloads[0].messageId, 'msg_test_01');
+  assert.equal('text' in fake.writePayloads[0], false);
+  assert.equal('visitorTokenHash' in fake.writePayloads[0], false);
+  assert.equal('endpoint' in fake.writePayloads[0], false);
+});
+
+test('failed owner-message transaction does not commit its outbox job', async () => {
+  const existing = message({ messageId: 'msg_test_01' });
+  const fake = createFakeDb({ documents: new Map([
+    ['conversations/conv_test_01/messages/msg_test_01', existing as unknown as FakeDocument],
+  ]) });
+  await assert.rejects(repository(fake).runMessageTransaction(async (tx) => {
+    tx.createMessage('conv_test_01', message());
+    tx.createPrivatePushOutboxJob({
+      jobId: `push_${'b'.repeat(64)}`,
+      conversationId: 'conv_test_01',
+      messageId: 'msg_test_01',
+      expiresAt: new Date('2026-12-13T00:00:00.000Z'),
+    });
+  }));
+  assert.equal(fake.documents.has(`privatePushOutbox/push_${'b'.repeat(64)}`), false);
+});
+
 test('initial QR alert bundle creates one canonical message atomically', async () => {
   const fake = createFakeDb();
   const hash = 'a'.repeat(64);
@@ -555,6 +592,7 @@ test('exposes only narrow transaction methods and closes the facade after callba
   await repo.runMessageTransaction(async (tx) => {
     captured = tx;
     assert.deepEqual(Object.keys(tx).sort(), [
+      'createPrivatePushOutboxJob',
       'createIdempotencyRecord',
       'createInitialConversation',
       'createMessage',

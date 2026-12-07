@@ -20,6 +20,7 @@ import {
   type StoredMessagePageRecord,
 } from '../repositories/messageRepository.ts';
 import type { MessageSenderType } from '../../src/types/index.ts';
+import { getPublicVisitorPushConfiguration } from './visitorPushService.ts';
 
 export interface MessageApiProjection {
   messageId: string;
@@ -168,7 +169,12 @@ function pageLimit(input: unknown): number {
   return value;
 }
 
-export function createMessageService(repository: MessageRepository) {
+export function createMessageService(
+  repository: MessageRepository,
+  dependencies: { isPushEnabled?: () => boolean; now?: () => Date } = {},
+) {
+  const isPushEnabled = dependencies.isPushEnabled ?? (() => getPublicVisitorPushConfiguration().enabled);
+  const now = dependencies.now ?? (() => new Date());
   return {
     async getOwnerConversations(verifiedUid: string): Promise<ConversationApiProjection[]> {
       const conversations = await repository.getOwnerConversations(verifiedUid);
@@ -274,6 +280,15 @@ export function createMessageService(repository: MessageRepository) {
       const validated = validateCreateMessageInput(input);
       const scopeHash = actorScopeHash('owner', verifiedUid);
       const messageId = generateId('msg');
+      const pushEnabled = isPushEnabled();
+      const pushJob = pushEnabled
+        ? {
+          jobId: `push_${sha256Hex(`carping:visitor-push:outbox:v1\0${conversationId}\0${messageId}`)}`,
+          conversationId,
+          messageId,
+          expiresAt: new Date(now().getTime() + 7 * 24 * 60 * 60 * 1000),
+        }
+        : null;
       return repository.runMessageTransaction(async (tx) => {
         const { authorization, conversation } = await authorizeOwnerInTransaction(
           conversationId, verifiedUid, 'history_read', tx,
@@ -311,6 +326,7 @@ export function createMessageService(repository: MessageRepository) {
           createdAt: FieldValue.serverTimestamp(),
           schemaVersion: 1,
         });
+        if (pushJob) tx.createPrivatePushOutboxJob(pushJob);
         if (idempotencyId) {
           tx.createIdempotencyRecord(idempotencyId, {
             conversationId: authorization.conversationId,

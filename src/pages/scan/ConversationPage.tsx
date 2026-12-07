@@ -9,6 +9,17 @@ import { isJsonResponse, toEpochMillis } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import { createMessageIdempotencyKey } from '../../services/messageIdempotency.ts';
 import {
+  disableVisitorConversationPush,
+  disableVisitorDevicePush,
+  enableVisitorPush,
+  getExistingVisitorPushSubscription,
+  getVisitorPushBindingStatus,
+  getVisitorPushConfiguration,
+  isVisitorPushAvailable,
+  VisitorPushClientError,
+  type VisitorPushSubscriptionLike,
+} from '../../services/visitorPush.ts';
+import {
   createVisitorConversationResetState,
   isCurrentHistoryRequest,
   isVisitorConversationStateCurrent,
@@ -59,6 +70,14 @@ export function ConversationPage() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [pushSubscription, setPushSubscription] =
+    useState<VisitorPushSubscriptionLike | null>(null);
+  const [pushEnabledForConversation, setPushEnabledForConversation] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMessage, setPushMessage] = useState('');
+  const [pushSupported, setPushSupported] = useState(false);
+  const [pushConfigurationEnabled, setPushConfigurationEnabled] = useState(false);
+  const pushConfigurationEnabledRef = useRef(false);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const nextCursorRef = useRef<string | undefined>(undefined);
   const nextCursorInitializedRef = useRef(false);
@@ -88,6 +107,76 @@ export function ConversationPage() {
   const visibleReplyBanner = hasCurrentTokenState ? replyBanner : null;
   const visibleError = hasCurrentTokenState ? error : '';
   const loadingCurrentConversation = !hasCurrentTokenState || loading;
+
+  useEffect(() => {
+    let active = true;
+    const synchronize = async (loadConfiguration: boolean) => {
+      if (!isVisitorPushAvailable()) {
+        if (active) {
+          setPushSupported(false);
+          setPushMessage('Push subscriptions are not supported in this browser or context. Chat remains available.');
+        }
+        return;
+      }
+      let configurationEnabled = pushConfigurationEnabledRef.current;
+      try {
+        if (loadConfiguration) {
+          configurationEnabled = (await getVisitorPushConfiguration()).enabled;
+          pushConfigurationEnabledRef.current = configurationEnabled;
+        }
+        const subscription = await getExistingVisitorPushSubscription();
+        if (!active) return;
+        setPushSupported(true);
+        setPushConfigurationEnabled(configurationEnabled);
+        setPushSubscription(subscription);
+        let bound = false;
+        if (configurationEnabled && subscription && Notification.permission !== 'denied' && secureToken) {
+          bound = await getVisitorPushBindingStatus(secureToken, subscription);
+        }
+        if (!active) return;
+        setPushEnabledForConversation(bound);
+        if (Notification.permission === 'denied') {
+          setPushMessage('Browser notification permission is blocked. Push delivery is not active; chat remains available.');
+        } else if (!configurationEnabled) {
+          setPushMessage('Push subscription setup is not available yet. Chat remains available.');
+        } else if (!bound && subscription) {
+          setPushMessage('A browser subscription exists, but is not saved for this conversation.');
+        } else if (bound) {
+          setPushMessage('Generic reply notifications are enabled for this conversation on this device. Delivery is best-effort.');
+        } else {
+          setPushMessage('Enable notifications to receive a generic alert when the owner replies. Delivery is best-effort.');
+        }
+      } catch {
+        if (active) {
+          setPushSupported(true);
+          setPushConfigurationEnabled(false);
+          pushConfigurationEnabledRef.current = false;
+          setPushMessage('Push subscription status is unavailable. Chat remains available.');
+        }
+      }
+    };
+    setPushSubscription(null);
+    setPushEnabledForConversation(false);
+    setPushMessage('');
+    const supported = isVisitorPushAvailable();
+    setPushSupported(supported);
+    if (!supported) {
+      setPushConfigurationEnabled(false);
+      pushConfigurationEnabledRef.current = false;
+      setPushMessage('Push subscriptions are not supported in this browser or context. Chat remains available.');
+      return () => { active = false; };
+    }
+    // This reads public availability and local/server subscription state only; it never prompts.
+    void synchronize(true);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void synchronize(false);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [secureToken]);
 
   useEffect(() => {
     conversationRef.current = conversation;
@@ -338,6 +427,86 @@ export function ConversationPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const visitorPushErrorMessage = (error: unknown): string => {
+    if (error instanceof VisitorPushClientError) {
+      if (error.code === 'unsupported') {
+        return 'Push notifications are not supported here. Chat remains available.';
+      }
+      if (error.code === 'denied') {
+        return 'Notifications were not enabled. You can allow them in browser settings and try again.';
+      }
+      if (error.code === 'incompatible_subscription') {
+        return 'This browser already has a different push subscription. Disable it on this device, then try again.';
+      }
+    }
+    return 'Notification settings could not be updated. Chat remains available.';
+  };
+
+  const handleEnableVisitorPush = async () => {
+    if (!secureToken || pushBusy || isClosed) return;
+    setPushBusy(true);
+    setPushMessage('');
+    try {
+      const subscription = await enableVisitorPush(secureToken);
+      setPushSubscription(subscription);
+      setPushConfigurationEnabled(true);
+      pushConfigurationEnabledRef.current = true;
+      setPushEnabledForConversation(true);
+      setPushMessage('Generic reply notifications are enabled for this conversation on this device. Delivery is best-effort.');
+    } catch (pushError) {
+      setPushMessage(visitorPushErrorMessage(pushError));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisableConversationPush = async () => {
+    if (!secureToken || !pushSubscription || pushBusy) return;
+    setPushBusy(true);
+    setPushMessage('');
+    try {
+      const currentSubscription = await getExistingVisitorPushSubscription();
+      if (!currentSubscription) {
+        setPushSubscription(null);
+        setPushEnabledForConversation(false);
+        setPushMessage('This browser no longer has a push subscription. Chat remains available.');
+        return;
+      }
+      setPushSubscription(currentSubscription);
+      await disableVisitorConversationPush(secureToken, currentSubscription);
+      setPushEnabledForConversation(false);
+      setPushMessage('Notifications are disabled for this conversation on this device.');
+    } catch (pushError) {
+      setPushMessage(visitorPushErrorMessage(pushError));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisableDevicePush = async () => {
+    if (!secureToken || !pushSubscription || pushBusy) return;
+    setPushBusy(true);
+    setPushMessage('');
+    try {
+      const currentSubscription = await getExistingVisitorPushSubscription();
+      if (!currentSubscription) {
+        setPushSubscription(null);
+        setPushEnabledForConversation(false);
+        setPushMessage('This browser no longer has a push subscription. Chat remains available.');
+        return;
+      }
+      setPushSubscription(currentSubscription);
+      await disableVisitorDevicePush(secureToken, currentSubscription);
+      setPushSubscription(null);
+      setPushEnabledForConversation(false);
+      setPushMessage('Push notifications are disabled for this browser subscription.');
+    } catch (pushError) {
+      setPushMessage(visitorPushErrorMessage(pushError));
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   const isClosed = ['resolved', 'closed', 'expired', 'suspended'].includes(
     visibleConversation?.status || ''
   );
@@ -472,6 +641,60 @@ export function ConversationPage() {
                 <span>Your identity and mobile number are not shared with the vehicle owner.</span>
               </div>
             </div>
+
+            <section
+              aria-label="Visitor reply notifications"
+              aria-live="polite"
+              className="mt-3 rounded-2xl border border-[#E2E8F0] bg-white p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-[#0B1D33]">Save a subscription for future notifications</p>
+                  <p className="mt-1 text-xs text-[#64748B]">
+                    {pushConfigurationEnabled
+                      ? 'Enable this device to receive a generic alert when the owner replies. Delivery is best-effort.'
+                      : 'Push delivery is not active yet. Saving a subscription will not send reply alerts.'}
+                  </p>
+                </div>
+                {pushSupported &&
+                  Notification.permission !== 'denied' &&
+                  pushConfigurationEnabled &&
+                  !pushEnabledForConversation &&
+                  !isClosed && (
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableVisitorPush()}
+                    disabled={pushBusy}
+                    className="rounded-xl bg-[#FFC900] px-3.5 py-2 text-xs font-bold text-[#0B1D33] disabled:opacity-50"
+                  >
+                    {pushBusy ? 'Please wait…' : 'Save subscription'}
+                  </button>
+                )}
+              </div>
+              {pushMessage && (
+                <p role="status" className="mt-2 text-xs text-[#475569]">{pushMessage}</p>
+              )}
+              {pushSupported && pushSubscription && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleDisableConversationPush()}
+                    disabled={pushBusy}
+                    className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-semibold text-[#334155] disabled:opacity-50"
+                  >
+                    Remove for this conversation
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDisableDevicePush()}
+                    disabled={pushBusy}
+                    className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-semibold text-[#334155] disabled:opacity-50"
+                  >
+                    Remove from this device
+                  </button>
+                </div>
+              )}
+            </section>
 
             {nextCursor && (
               <button

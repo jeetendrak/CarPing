@@ -77,6 +77,13 @@ export function resolveFrontendBuildMode(requestedMode, environment = process.en
   return mode;
 }
 
+export function resolveFrontendOutputDirectory(mode, repositoryRoot = REPOSITORY_ROOT) {
+  if (!['production', 'staging'].includes(mode)) {
+    throw new Error('Frontend build mode must be production or staging.');
+  }
+  return path.join(repositoryRoot, mode === 'staging' ? 'dist-staging' : 'dist');
+}
+
 function walkFiles(directory) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -92,7 +99,7 @@ export function prepareStaticArtifact(outputDirectory) {
   if (removedWorkspaceAttachments) rmSync(blockedAttachments, { recursive: true, force: true });
 
   if (!existsSync(path.join(resolvedOutput, 'index.html'))) {
-    throw new Error('Frontend build did not produce dist/index.html.');
+    throw new Error(`Frontend build did not produce ${path.basename(resolvedOutput)}/index.html.`);
   }
   if (existsSync(blockedAttachments)) {
     throw new Error('Workspace attachment assets remain in the deployable frontend artifact.');
@@ -120,10 +127,11 @@ export function prepareStaticArtifact(outputDirectory) {
 function main() {
   const requestedMode = process.argv[2];
   const mode = resolveFrontendBuildMode(requestedMode, process.env);
+  const outputDirectory = resolveFrontendOutputDirectory(mode);
   const viteCli = path.join(REPOSITORY_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
   if (!existsSync(viteCli)) throw new Error('Vite is not installed. Run npm ci before building.');
 
-  const build = spawnSync(process.execPath, [viteCli, 'build', '--mode', mode], {
+  const build = spawnSync(process.execPath, [viteCli, 'build', '--mode', mode, '--outDir', outputDirectory], {
     cwd: REPOSITORY_ROOT,
     env: process.env,
     stdio: 'inherit',
@@ -131,11 +139,11 @@ function main() {
   if (build.error) throw build.error;
   if (build.status !== 0) process.exit(build.status ?? 1);
 
-  const result = prepareStaticArtifact(path.join(REPOSITORY_ROOT, 'dist'));
+  const result = prepareStaticArtifact(outputDirectory);
   if (result.removedWorkspaceAttachments) {
     process.stdout.write('Removed unreferenced workspace attachments from the frontend artifact.\n');
   }
-  process.stdout.write(`Verified ${mode} frontend artifact.\n`);
+  process.stdout.write(`Verified ${mode} frontend artifact in ${path.basename(outputDirectory)}.\n`);
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';

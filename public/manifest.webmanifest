@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "CarPing — Scan. Alert. Connect.",
+  "short_name": "CarPing",
+  "description": "Privacy-first vehicle QR alerts and anonymous messaging.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F5F7FA",
+  "theme_color": "#0B1D33",
+  "icons": [
+    {
+      "src": "/icons/carping-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/carping-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/carping-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

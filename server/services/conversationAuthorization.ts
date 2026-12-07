@@ -39,6 +39,11 @@ export interface VisitorConversationAuthorization {
   actor: { kind: 'visitor' };
 }
 
+/** Server-internal authorization result. Never serialize this shape to a browser. */
+export interface VisitorConversationCapabilityAuthorization extends VisitorConversationAuthorization {
+  visitorTokenHash: string;
+}
+
 export interface OwnerConversationAuthorization {
   conversationId: string;
   status: ConversationStatus;
@@ -80,7 +85,7 @@ function normalizeVisitorToken(input: unknown): string {
   if (typeof input !== 'string' || !/^[a-fA-F0-9]{48}$/.test(input)) {
     throw new ConversationAuthorizationError('INVALID_VISITOR_CAPABILITY');
   }
-  return input;
+  return input.toLowerCase();
 }
 
 function isConversationStatus(value: unknown): value is ConversationStatus {
@@ -93,12 +98,12 @@ export function assertConversationSendAllowed(status: ConversationStatus): void 
   }
 }
 
-/** Validates a raw visitor token, resolves its capability, and authorizes the requested action. */
-export async function authorizeVisitorConversation(
+/** Validates a raw visitor token and returns only the server-side hash with its authorization. */
+export async function authorizeVisitorConversationWithCapabilityHash(
   rawSecureToken: unknown,
   intent: ConversationAccessIntent,
   lookups: ConversationAuthorizationLookups
-): Promise<VisitorConversationAuthorization> {
+): Promise<VisitorConversationCapabilityAuthorization> {
   const token = normalizeVisitorToken(rawSecureToken);
   const capabilityHash = sha256Hex(token);
   const capability = await lookups.findPublicCapabilityByHash(capabilityHash);
@@ -121,7 +126,19 @@ export async function authorizeVisitorConversation(
     conversationId: conversation.conversationId,
     status: conversation.status,
     actor: { kind: 'visitor' },
+    visitorTokenHash: capabilityHash,
   };
+}
+
+/** Validates a raw visitor token, resolves its capability, and authorizes the requested action. */
+export async function authorizeVisitorConversation(
+  rawSecureToken: unknown,
+  intent: ConversationAccessIntent,
+  lookups: ConversationAuthorizationLookups
+): Promise<VisitorConversationAuthorization> {
+  const { visitorTokenHash: _visitorTokenHash, ...authorization } =
+    await authorizeVisitorConversationWithCapabilityHash(rawSecureToken, intent, lookups);
+  return authorization;
 }
 
 /** Owner mismatch and missing conversation intentionally share one safe error category. */

@@ -6,6 +6,9 @@ import { validateActivationPinPepperConfiguration } from './server/services/secu
 import { closeRateLimitStore, initializeRateLimitStore } from './server/services/rateLimitStore.ts';
 import { buildAllowedOrigins, createCorsMiddleware } from './server/services/corsOrigins.ts';
 import { safeErrorSummary, safeRequestRoute } from './server/services/safeLogging.ts';
+import { enforceRateLimits } from './server/api/rateLimitResponses.ts';
+import { createVisitorPushRequestGuard } from './server/api/visitorPushRequestGuard.ts';
+import { startConfiguredVisitorPushWorker } from './server/services/visitorPushWorkerRuntime.ts';
 
 async function startServer() {
   const app = express();
@@ -15,12 +18,16 @@ async function startServer() {
 
   validateActivationPinPepperConfiguration();
   await initializeRateLimitStore(process.env);
+  const visitorPushWorker = await startConfiguredVisitorPushWorker(process.env);
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   // Strict CORS registered BEFORE API routes
   app.use(createCorsMiddleware(allowedOrigins));
+
+  // Protect small visitor push JSON bodies before the shared webhook-aware parser.
+  app.use(createVisitorPushRequestGuard({ enforceRateLimits }));
 
   // Preserve raw body for Razorpay, Cashfree & Meta webhook HMAC verification
   app.use(
@@ -99,6 +106,7 @@ async function startServer() {
   });
 
   const shutdown = () => {
+    void visitorPushWorker.stop().catch(() => undefined);
     server.close(() => {
       void closeRateLimitStore().catch((err) => {
         console.error('[CarPing] Rate-limit store shutdown failed', safeErrorSummary(err));

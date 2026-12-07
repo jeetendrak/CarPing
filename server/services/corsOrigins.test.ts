@@ -75,7 +75,7 @@ test('OPTIONS preflight for the working Preview returns exact CORS headers', () 
   );
   assert.equal(
     result.headers.get('access-control-allow-headers'),
-    'Authorization, Content-Type',
+    'Authorization, Content-Type, X-CarPing-Visitor-Capability',
   );
   assert.equal(result.headers.get('access-control-max-age'), '86400');
   assert.equal(result.headers.has('access-control-allow-credentials'), false);

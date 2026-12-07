@@ -19,6 +19,7 @@ import { OrderPage, PaymentStatusPage } from './pages/public/OrderPage.tsx';
 import { LoginPage, RegisterPage } from './pages/public/AuthPages.tsx';
 import { ScanPage } from './pages/scan/ScanPage.tsx';
 import { ConversationPage } from './pages/scan/ConversationPage.tsx';
+import { VisitorConversationRestorePage } from './pages/scan/VisitorConversationRestorePage.tsx';
 import { ActivateTagPage } from './pages/activation/ActivateTagPage.tsx';
 import { OverviewPage } from './pages/dashboard/OverviewPage.tsx';
 import { VehiclesPage } from './pages/dashboard/VehiclesPage.tsx';
@@ -81,6 +82,7 @@ export default function App() {
 
               {/* Anonymous Visitor Scan & Two-Way Messaging */}
               <Route path="/scan/:publicToken" element={<ScanPage />} />
+              <Route path="/conversation/restore" element={<VisitorConversationRestorePage />} />
               <Route path="/conversation/:secureToken" element={<ConversationPage />} />
 
               {/* Physical Sticker PIN Activation */}

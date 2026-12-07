@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { resolveVercelOutputDirectory } from '../vercel.mjs';
 import {
   prepareStaticArtifact,
   resolveFrontendBuildMode,
+  resolveFrontendOutputDirectory,
   validateStagingApiOrigin,
 } from './build-frontend.mjs';
 
@@ -17,6 +19,13 @@ const stagingEnvironment = {
 test('production build remains the default and keeps production selection explicit when provided', () => {
   assert.equal(resolveFrontendBuildMode(undefined, {}), 'production');
   assert.equal(resolveFrontendBuildMode(undefined, { VITE_CARPING_ENV: 'production' }), 'production');
+});
+
+test('validated modes select separate frontend output directories', () => {
+  const root = path.join(os.tmpdir(), 'carping-output-selection');
+  assert.equal(resolveFrontendOutputDirectory('production', root), path.join(root, 'dist'));
+  assert.equal(resolveFrontendOutputDirectory('staging', root), path.join(root, 'dist-staging'));
+  assert.throws(() => resolveFrontendOutputDirectory('preview', root), /mode must be production or staging/);
 });
 
 test('staging build requires staging selector and a valid nonproduction HTTPS origin', () => {
@@ -49,6 +58,21 @@ test('Vercel Preview must use staging variables on the staging branch', () => {
   }), /cannot run as a Vercel production deployment/);
 });
 
+test('Vercel publishes staging output only for the staging branch Preview', () => {
+  assert.equal(resolveVercelOutputDirectory({
+    VERCEL_ENV: 'production',
+    VERCEL_GIT_COMMIT_REF: 'main',
+  }), 'dist');
+  assert.equal(resolveVercelOutputDirectory({
+    VERCEL_ENV: 'preview',
+    VERCEL_GIT_COMMIT_REF: 'meta-webhook-staging',
+  }), 'dist-staging');
+  assert.equal(resolveVercelOutputDirectory({
+    VERCEL_ENV: 'preview',
+    VERCEL_GIT_COMMIT_REF: 'another-branch',
+  }), 'dist');
+});
+
 test('static artifact preparation removes workspace attachments but preserves application assets', () => {
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'carping-artifact-'));
   try {
@@ -64,6 +88,48 @@ test('static artifact preparation removes workspace attachments but preserves ap
     assert.equal(existsSync(path.join(assets, 'aistudio')), false);
     assert.equal(prepareStaticArtifact(output).removedWorkspaceAttachments, false);
     assert.equal(existsSync(path.join(assets, 'app.js')), true);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('successful artifact preparation is bidirectionally isolated and each artifact requires its own index', () => {
+  const tempRoot = mkdtempSync(path.join(os.tmpdir(), 'carping-artifact-isolation-'));
+  try {
+    const production = path.join(tempRoot, 'dist');
+    const staging = path.join(tempRoot, 'dist-staging');
+    const productionAssets = path.join(production, 'assets');
+    const stagingAssets = path.join(staging, 'assets');
+    mkdirSync(path.join(staging, 'assets', 'aistudio'), { recursive: true });
+    mkdirSync(path.join(productionAssets, 'aistudio'), { recursive: true });
+    writeFileSync(path.join(production, 'index.html'), 'production stays byte for byte');
+    writeFileSync(path.join(productionAssets, 'app.js'), 'window.production = true;');
+    writeFileSync(path.join(productionAssets, 'aistudio', 'attachment.png'), 'production workspace attachment');
+    writeFileSync(path.join(staging, 'index.html'), '<!doctype html>');
+    writeFileSync(path.join(stagingAssets, 'app.js'), 'window.staging = true;');
+    writeFileSync(path.join(stagingAssets, 'aistudio', 'attachment.png'), 'staging workspace attachment');
+    const snapshot = (directory) => [
+      readFileSync(path.join(directory, 'index.html')),
+      readFileSync(path.join(directory, 'assets', 'app.js')),
+      readFileSync(path.join(directory, 'assets', 'aistudio', 'attachment.png')),
+    ];
+    const productionBeforeStagingPreparation = snapshot(production);
+
+    assert.equal(prepareStaticArtifact(staging).removedWorkspaceAttachments, true);
+    assert.equal(existsSync(path.join(staging, 'assets', 'aistudio')), false);
+    assert.deepEqual(snapshot(production), productionBeforeStagingPreparation);
+
+    mkdirSync(path.join(stagingAssets, 'aistudio'));
+    writeFileSync(path.join(stagingAssets, 'aistudio', 'attachment.png'), 'staging remains untouched');
+    const stagingBeforeProductionPreparation = snapshot(staging);
+    assert.equal(prepareStaticArtifact(production).removedWorkspaceAttachments, true);
+    assert.equal(existsSync(path.join(production, 'assets', 'aistudio')), false);
+    assert.deepEqual(snapshot(staging), stagingBeforeProductionPreparation);
+
+    rmSync(path.join(staging, 'index.html'));
+    assert.throws(() => prepareStaticArtifact(staging), /dist-staging\/index\.html/);
+    rmSync(path.join(production, 'index.html'));
+    assert.throws(() => prepareStaticArtifact(production), /dist\/index\.html/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

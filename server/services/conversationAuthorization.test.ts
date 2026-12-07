@@ -54,6 +54,15 @@ test('valid visitor token is hashed and only its hash reaches capability lookup'
   assert.equal(JSON.stringify(result).includes(lookedUpHash), false);
 });
 
+test('hexadecimal capability case is normalized before hashing', async () => {
+  const uppercaseToken = token.toUpperCase();
+  let lookedUpHash = '';
+  await authorizeVisitorConversation(uppercaseToken, 'history_read', lookups({
+    onCapabilityHash: (hash) => { lookedUpHash = hash; },
+  }));
+  assert.equal(lookedUpHash, sha256Hex(token));
+});
+
 test('visitor token must be exactly 48 hexadecimal characters with no surrounding content', async () => {
   const invalidTokens: unknown[] = [
     'a'.repeat(47),

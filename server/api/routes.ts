@@ -47,9 +47,27 @@ import {
   messageRepository,
   MessageRepositoryError,
 } from '../repositories/messageRepository.ts';
-import { ConversationAuthorizationError } from '../services/conversationAuthorization.ts';
+import {
+  authorizeVisitorConversationWithCapabilityHash,
+  ConversationAuthorizationError,
+} from '../services/conversationAuthorization.ts';
 import { safeErrorSummary } from '../services/safeLogging.ts';
 import { MessageValidationError } from '../services/messageValidation.ts';
+import {
+  createVisitorPushService,
+  getPublicVisitorPushConfiguration,
+} from '../services/visitorPushService.ts';
+import {
+  createVisitorPushRepository,
+  VisitorPushRepositoryError,
+} from '../repositories/visitorPushRepository.ts';
+import { createVisitorPushRouter } from './visitorPushRoutes.ts';
+import {
+  createVisitorPushRestorationRepository,
+  VisitorPushRestorationRepositoryError,
+} from '../repositories/visitorPushRestorationRepository.ts';
+import { createVisitorPushRestorationService } from '../services/visitorPushRestorationService.ts';
+import { createVisitorPushRestorationRouter } from './visitorPushRestorationRoutes.ts';
 import {
   EmailNotificationProvider,
   MaskedCallingProvider,
@@ -214,6 +232,12 @@ async function isUserSuperAdmin(user: VerifiedUser, idToken?: string): Promise<b
   }
 }
 
+function createVisitorPushManager() {
+  const db = getAdminDb();
+  if (!db) throw new VisitorPushRepositoryError('STORAGE_UNAVAILABLE');
+  return createVisitorPushService(createVisitorPushRepository(db));
+}
+
 async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
   if (!req.user) {
     res.status(401).json({ error: 'Unauthorized' });
@@ -243,6 +267,31 @@ async function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFu
 export function createApiRouter() {
   const router = express.Router();
   const messaging = createMessageService(messageRepository);
+
+  router.use(createVisitorPushRouter({
+    authorizeVisitorCapability: (rawSecureToken) =>
+      messageRepository.runMessageTransaction((transaction) =>
+        authorizeVisitorConversationWithCapabilityHash(rawSecureToken, 'history_read', {
+          findPublicCapabilityByHash: (hash) => transaction.getPublicCapability(hash),
+          findConversationById: (conversationId) => transaction.getConversation(conversationId),
+        }),
+      ),
+    createService: createVisitorPushManager,
+    getPublicConfiguration: getPublicVisitorPushConfiguration,
+    enforceRateLimits,
+  }));
+
+  router.use(createVisitorPushRestorationRouter({
+    createService: () => {
+      const db = getAdminDb();
+      if (!db) throw new VisitorPushRestorationRepositoryError('STORAGE_UNAVAILABLE');
+      return createVisitorPushRestorationService(
+        createVisitorPushRestorationRepository(db),
+        messageRepository,
+      );
+    },
+    enforceRateLimits,
+  }));
 
   // Health & Single-Database Firebase Status Report
   router.get('/health', async (_req: Request, res: Response) => {

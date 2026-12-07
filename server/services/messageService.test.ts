@@ -8,6 +8,7 @@ import {
   type MessageRepository,
   type MessageTransaction,
   type PrivateIdempotencyRecord,
+  type PrivatePushOutboxJobInput,
   type ServerConversationSnapshot,
   type PublicCapabilitySnapshot,
   type StoredMessagePageRecord,
@@ -30,6 +31,7 @@ function fakeRepository() {
   const messages: CanonicalMessage[] = [];
   const idempotency = new Map<string, PrivateIdempotencyRecord>();
   const statuses: string[] = [];
+  const pushJobs: PrivatePushOutboxJobInput[] = [];
   let transactionTail: Promise<void> = Promise.resolve();
   const repository: MessageRepository = {
     async runMessageTransaction<T>(work: (tx: MessageTransaction) => Promise<T>): Promise<T> {
@@ -44,6 +46,7 @@ function fakeRepository() {
         createInitialConversation() { throw new Error('unused'); },
         createMessage(_id, message) { messages.push(message); },
         createIdempotencyRecord(id, record) { idempotency.set(id, record); },
+        createPrivatePushOutboxJob(job) { pushJobs.push(job); },
         updateConversation(_id, update) { conversation.status = update.status; statuses.push(`conversation:${update.status}`); },
         updatePublicCapability(_hash, update) { capability.status = update.status; statuses.push(`capability:${update.status}`); },
         updateAlertStatus(_alertId, status) { statuses.push(`alert:${status}`); },
@@ -63,7 +66,7 @@ function fakeRepository() {
       return conversation.ownerId === ownerUid ? [{ ...conversation }] : [];
     },
   };
-  return { repository, messages, idempotency, statuses, conversation };
+  return { repository, messages, idempotency, statuses, pushJobs, conversation };
 }
 
 test('visitor same-key retries return original ID and persist hashes only', async () => {
@@ -129,6 +132,33 @@ test('owner inbox lists only conversations belonging to the verified UID and own
   assert.equal(reply && 'senderId' in reply ? reply.senderId : undefined, 'owner_uid');
   assert.equal(reply?.conversationId, 'conv_1');
   assert.ok(fake.statuses.includes('conversation:waiting_for_visitor'));
+});
+
+test('a newly committed owner reply enqueues one deterministic job; duplicate retries do not enqueue again', async () => {
+  const fake = fakeRepository();
+  const service = createMessageService(fake.repository, {
+    isPushEnabled: () => true,
+    now: () => new Date('2026-12-06T00:00:00.000Z'),
+  });
+  const input = { message: 'Private reply', idempotencyKey: '8'.repeat(64) };
+  const first = await service.sendOwnerMessage('conv_1', 'owner_uid', input);
+  const retry = await service.sendOwnerMessage('conv_1', 'owner_uid', input);
+  assert.equal(first.duplicate, false);
+  assert.equal(retry.duplicate, true);
+  assert.equal(fake.pushJobs.length, 1);
+  assert.match(fake.pushJobs[0].jobId, /^push_[a-f0-9]{64}$/);
+  assert.equal(fake.pushJobs[0].messageId, first.messageId);
+  assert.equal(fake.pushJobs[0].conversationId, 'conv_1');
+  assert.equal(fake.pushJobs[0].expiresAt.getTime(), Date.parse('2026-12-13T00:00:00.000Z'));
+  assert.equal(JSON.stringify(fake.pushJobs).includes('Private reply'), false);
+});
+
+test('visitor messages and owner sends while push is disabled do not enqueue jobs', async () => {
+  const fake = fakeRepository();
+  const disabled = createMessageService(fake.repository, { isPushEnabled: () => false });
+  await disabled.sendVisitorMessage(token, { message: 'Visitor message' });
+  await disabled.sendOwnerMessage('conv_1', 'owner_uid', { message: 'Owner reply' });
+  assert.deepEqual(fake.pushJobs, []);
 });
 
 test('concurrent duplicate visitor sends create one message and return the same ID', async () => {

@@ -104,7 +104,7 @@ export function createCorsMiddleware(
         );
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Authorization, Content-Type'
+          'Authorization, Content-Type, X-CarPing-Visitor-Capability'
         );
         res.setHeader('Access-Control-Max-Age', '86400');
       }

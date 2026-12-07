@@ -995,6 +995,26 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /privatePushSubscriptions/{subscriptionHash} {
+      allow read, write: if false;
+
+      match /conversationBindings/{bindingHash} {
+        allow read, write: if false;
+      }
+    }
+
+    match /privatePushRestorationEvents/{eventHash} {
+      allow read, write: if false;
+    }
+
+    match /privatePushOutbox/{jobId} {
+      allow read, write: if false;
+
+      match /deliveries/{deliveryId} {
+        allow read, write: if false;
+      }
+    }
+
     match /privateMessageDeliveryAttempts/{document=**} {
       allow read, write: if false;
     }

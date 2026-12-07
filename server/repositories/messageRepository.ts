@@ -83,6 +83,13 @@ export interface IdempotencySnapshot {
 /** Private WP1.4 storage contract; the repository does not compute these hashes. */
 export interface PrivateIdempotencyRecord extends IdempotencySnapshot {}
 
+export interface PrivatePushOutboxJobInput {
+  jobId: string;
+  conversationId: string;
+  messageId: string;
+  expiresAt: Date;
+}
+
 export interface ConversationMessageSummaryUpdate {
   status: ConversationStatus;
 }
@@ -120,6 +127,7 @@ export interface MessageTransaction {
   createInitialConversation(bundle: InitialConversationBundle): void;
   createMessage(conversationId: string, message: CanonicalMessage): void;
   createIdempotencyRecord(id: string, record: PrivateIdempotencyRecord): void;
+  createPrivatePushOutboxJob(job: PrivatePushOutboxJobInput): void;
   updateConversation(conversationId: string, update: ConversationMessageSummaryUpdate): void;
   updatePublicCapability(visitorTokenHash: string, update: ConversationMessageSummaryUpdate): void;
   updateAlertStatus(alertId: string, status: AlertProjectionStatus): void;
@@ -699,6 +707,27 @@ function createRepository(
               const path = `${IDEMPOTENCY_COLLECTION}/${id}`;
               beginWrite(path);
               transaction.create(db.doc(path), payload);
+            },
+            createPrivatePushOutboxJob(job) {
+              ensureActive();
+              validateId(job.conversationId);
+              validateId(job.messageId);
+              if (!/^push_[a-f0-9]{64}$/.test(job.jobId) ||
+                !(job.expiresAt instanceof Date) || !Number.isFinite(job.expiresAt.getTime())) {
+                invalidArgument();
+              }
+              const path = `privatePushOutbox/${job.jobId}`;
+              beginWrite(path);
+              transaction.create(db.doc(path), {
+                jobId: job.jobId,
+                conversationId: job.conversationId,
+                messageId: job.messageId,
+                status: 'pending',
+                createdAt: FieldValue.serverTimestamp(),
+                expiresAt: Timestamp.fromDate(job.expiresAt),
+                attemptCount: 0,
+                nextAttemptAt: FieldValue.serverTimestamp(),
+              });
             },
             updateConversation(conversationId, update) {
               ensureActive();

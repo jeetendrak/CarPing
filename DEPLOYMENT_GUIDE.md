@@ -22,12 +22,12 @@ This guide walks through deploying **CarPing** in a split production architectur
 ## 2. Step-by-Step Deployment Setup
 
 ### Step 1: Push Code to GitHub
-1. Ensure your local changes (including `render.yaml`, `.github/workflows/*`, `public/.htaccess`, `package.json`, `package-lock.json`, `.nvmrc`, and updated `src/` & `server.ts`) are committed and pushed to your GitHub repository's `main` branch.
+1. Ensure your local changes (including `render.yaml`, `.github/workflows/*`, `public/.htaccess`, `package.json`, `package-lock.json`, and updated `src/` & `server.ts`) are committed and pushed to your GitHub repository's `main` branch.
 
 ### Step 2: Provision Render Backend (`api.carping.learncraft.in`)
 1. Log in to **Render Dashboard** → **New + → Blueprint** (or **Web Service** connected to your GitHub repo).
 2. Select your CarPing repository; Render automatically reads `/render.yaml`:
-   - **Runtime:** Node (`22.x` via `package.json` `engines` and `.nvmrc`)
+   - **Runtime:** Node 24.12.0 or later in the Node 24 line (via `NODE_VERSION` and `package.json` `engines`)
    - **Branch:** `main` (`autoDeploy: true`)
    - **Build Command:** `npm ci --omit=dev`
    - **Start Command:** `npm start`
@@ -148,10 +148,14 @@ After deploying both Hostinger frontend and Render backend, verify:
 
 ### Staging configuration
 
+Anonymous visitor push remains disabled unless `VISITOR_PUSH_ENABLED=true` and valid VAPID and versioned encryption-key configuration is installed in the Render backend environment. Keep private VAPID and encryption keys in Render's secret store; never configure them as Vercel or VITE variables. No real keys are included in this repository.
+
+Phase 2 stores encrypted subscriptions and per-conversation consent bindings. Phase 3 provides secure read-only conversation restoration. Phase 4 atomically writes a private outbox job with a newly committed owner reply and runs a bounded worker inside the existing Render API process. The worker sends only the generic notification text `You have a new reply on CarPing.` and an opaque, short-lived restoration event reference; it does not send message text or conversation identity. The worker is gated to Render, Node production mode, an explicit staging/production environment, and complete push configuration. It scans immediately, then polls every 30 seconds while idle and every 5 seconds while work remains; leases coordinate replicas. Keep the switch false until a separate staging setup and review is complete. Before enabling push, explicitly configure and verify Firestore TTL for the `privatePushSubscriptions`, `conversationBindings`, `privatePushOutbox`, `deliveries`, and `privatePushRestorationEvents` collection groups using each schema's `expiresAt` field. The `deliveries` policy applies to all subcollections with that ID and must be reviewed at collection-group scope. TTL is asynchronous cleanup only and never authorizes access. No hosted TTL policy, secret, or setting is assumed or configured by this change.
+
 - Use the separate Render staging blueprint in `render.staging.yaml`; it targets the staging branch and has auto-deploy disabled.
 - Configure the Vercel Preview environment for `meta-webhook-staging` with `VITE_CARPING_ENV` set to `staging` and `VITE_API_BASE_URL` set to the actual Render staging API origin. Do not substitute the production API origin. The repository intentionally does not guess the Render hostname.
 - Configure Render with `CARPING_ENV`, staging `APP_URL` and `CORS_ALLOWED_ORIGINS`, a staging-project `FIREBASE_SERVICE_ACCOUNT_KEY`, and a staging-only `CARPING_PIN_PEPPER`. Configure Meta webhook secrets only if the callback is being tested.
-- Use Node.js 22 for staging build and runtime validation, as pinned by `.nvmrc`, `package.json`, and GitHub Actions. npm must meet the `package.json` engine requirement.
+- Use Node `>=24.12.0 <25` for local development, CI, Render build/runtime and Vercel frontend builds. The locked Firebase client packages and rules-test package declare Node `>=24.12.0`; Firebase Admin 14.5.1 itself declares Node `>=22`. The build and focused subscription tests were validated under Node 24.22.3. Confirm the deployed Render and Vercel runtimes after any future deployment; this change does not deploy or change hosted settings.
 - Local emulator settings live in `firebase.emulator.json`; Firebase deployment mappings live in `firebase.json`. These files serve different purposes.
 - Before any staging Firestore rollout, review the local rules and all nine index definitions, then explicitly target the staging project and its default database mapping with `firebase deploy --only firestore:rules,firestore:indexes --project carping-staging`. Never rely on an implicit Firebase project selection.
 

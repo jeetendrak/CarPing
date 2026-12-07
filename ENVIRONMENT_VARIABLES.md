@@ -38,6 +38,30 @@ The staging Firebase service account must belong to the staging project. Do not 
 
 Legacy activation credentials with hash version 1 remain verifiable with the compatibility key embedded for that legacy format. New production credentials use version 2 and require the configured pepper. Keep the legacy verifier until existing records have been safely migrated or retired.
 
+## Anonymous visitor push subscription configuration
+
+| Name | Purpose | Configuration scope |
+|---|---|---|
+| VISITOR_PUSH_ENABLED | Enables visitor subscription management and owner-reply delivery only when set exactly to true and all required keys validate. Leave false until explicitly configured. | Render runtime |
+| WEB_PUSH_VAPID_PUBLIC_KEY | VAPID P-256 public key returned by the public configuration endpoint when enabled. | Render runtime |
+| WEB_PUSH_VAPID_PRIVATE_KEY | Server-only VAPID private key. Never expose it to a frontend build. | Render secret store |
+| WEB_PUSH_VAPID_SUBJECT | VAPID contact subject using a mailto address or HTTPS origin. | Render runtime |
+| WEB_PUSH_SUBSCRIPTION_ENCRYPTION_KEYRING | JSON object mapping positive key versions to base64url-encoded 32-byte AES keys. Keep every version needed to decrypt stored records. | Render secret store |
+| WEB_PUSH_SUBSCRIPTION_ENCRYPTION_CURRENT_VERSION | Positive decimal version from the key ring used for new subscription encryption. | Render runtime |
+| WEB_PUSH_SUBSCRIPTION_ENCRYPTION_KEY | Legacy compatibility key; used as version 1 only when no key ring is configured. | Render secret store |
+
+Visitor push is disabled by default. If enabled, all VAPID values and the current encryption key must validate; the public endpoint returns only the enabled state and VAPID public key. Keep VAPID private and encryption keys exclusively in the backend secret store. Do not put these values in Vite variables or commit actual keys. Phase 2 stores encrypted browser subscription material and per-conversation consent bindings. Phase 4 atomically creates an owner-reply outbox job with a newly committed owner message, then a bounded background worker sends a generic notification to active subscriptions bound to that conversation. No message content is included in the push payload. The worker starts only in a Render production-mode process with explicit staging/production environment and complete push configuration; it scans immediately, then polls every 30 seconds while idle and every 5 seconds while work remains. No keys or hosted settings are configured by this source change.
+
+### Encryption key rotation
+
+The legacy `WEB_PUSH_SUBSCRIPTION_ENCRYPTION_KEY` is version 1. To rotate safely, first configure a key ring containing version 1 and the new version, while keeping the current version at 1. Verify the service remains enabled and version-1 records decrypt in a controlled server-side check. Then set `WEB_PUSH_SUBSCRIPTION_ENCRYPTION_CURRENT_VERSION` to the new version; new records use that version while older versions remain decryptable. Re-encrypt retained records using an audited, idempotent server-side migration that decrypts with each record's `keyVersion`, authenticates the existing AAD, encrypts with the current version and updates both the envelope and top-level version in one transaction. Verify no retained records use the old version before removing its key. If a required key version is missing, decryption fails closed; never substitute another key or expose plaintext to a browser. No migration is implemented in Phase 2.
+
+### Subscription retention and cleanup
+
+Active parent and binding records expire 90 days after the last explicit consent/registration. Expired records are inactive immediately in application logic. Revoking the last binding or the whole device removes encrypted endpoint/key material immediately and retains a minimal revoked parent tombstone for 90 days; bindings retain only their capability hash, conversation link, status, generation and timestamps until their own expiry. Conversation-binding revocation reconciles at most 101 currently active binding records in its transaction and persists a conservative count when the per-device binding set exceeds that bound. The reconciliation query requires the `conversationBindings` composite index on `generation ASC, status ASC, expiresAt ASC`. Configure Firestore TTL explicitly for the `privatePushSubscriptions` and `conversationBindings` collection groups on `expiresAt`. Firestore TTL is asynchronous and deleting a parent does not cascade into subcollections, so both collection groups need a policy. TTL is cleanup only: API authorization must continue checking status, generation and expiry. Verify the index and TTL policies before enabling collection; Phase 2 does not assume they exist.
+
+Phase 4 creates one seven-day `privatePushOutbox` job per newly committed owner reply when push is explicitly enabled. Jobs contain only conversation/message references and processing metadata. Delivery records are private subcollection documents with the same seven-day expiry. The worker claims jobs transactionally with a ten-minute lease, processes one job at a time in bounded pages of ten subscriptions, and retries transient delivery failures at most five times per device with capped exponential backoff; a crashed lease becomes eligible again after expiry. Each eligible subscription receives a deterministically reused 24-hour restoration event before delivery is attempted. Configure Firestore TTL explicitly for collection groups `privatePushOutbox` (`expiresAt`), `deliveries` (`expiresAt`), and `privatePushRestorationEvents` (`expiresAt`), in addition to the existing subscription and conversation-binding expiry policies. The `deliveries` policy applies to every subcollection with that collection ID, so confirm the collection-group scope before enabling it. TTL is asynchronous cleanup only; all application authorization and worker eligibility checks enforce status and expiry without relying on TTL. No hosted TTL policy or push configuration is assumed or configured.
+
 ## Optional payment configuration
 
 | Name | Purpose |

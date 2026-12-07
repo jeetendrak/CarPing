@@ -895,6 +895,86 @@ test('visitor capability records, legacy message history, and private idempotenc
   }));
 });
 
+test('private visitor push subscriptions and conversation bindings are inaccessible to browsers', async () => {
+  const ownerDb = environment().authenticatedContext('owner_push_rules_01').firestore();
+  const visitorDb = environment().unauthenticatedContext().firestore();
+  const subscriptionRef = doc(ownerDb, 'privatePushSubscriptions', 'a'.repeat(64));
+  const anonymousSubscriptionRef = doc(visitorDb, 'privatePushSubscriptions', 'a'.repeat(64));
+  const bindingRef = doc(
+    ownerDb,
+    'privatePushSubscriptions',
+    'a'.repeat(64),
+    'conversationBindings',
+    'b'.repeat(64),
+  );
+  const anonymousBindingRef = doc(
+    visitorDb,
+    'privatePushSubscriptions',
+    'a'.repeat(64),
+    'conversationBindings',
+    'b'.repeat(64),
+  );
+
+  await assertFails(getDoc(subscriptionRef));
+  await assertFails(getDocs(collection(ownerDb, 'privatePushSubscriptions')));
+  await assertFails(setDoc(subscriptionRef, { status: 'active' }));
+  await assertFails(updateDoc(subscriptionRef, { status: 'revoked' }));
+  await assertFails(deleteDoc(subscriptionRef));
+  await assertFails(getDoc(anonymousSubscriptionRef));
+  await assertFails(getDoc(bindingRef));
+  await assertFails(getDocs(collection(
+    ownerDb,
+    'privatePushSubscriptions',
+    'a'.repeat(64),
+    'conversationBindings',
+  )));
+  await assertFails(setDoc(bindingRef, { conversationId: 'conversation_rules_01' }));
+  await assertFails(updateDoc(bindingRef, { status: 'revoked' }));
+  await assertFails(deleteDoc(bindingRef));
+  await assertFails(getDoc(anonymousBindingRef));
+});
+
+test('private visitor push restoration events are inaccessible to browsers', async () => {
+  const ownerDb = environment().authenticatedContext('owner_restore_rules_01').firestore();
+  const visitorDb = environment().unauthenticatedContext().firestore();
+  const ownerEvent = doc(ownerDb, 'privatePushRestorationEvents', 'c'.repeat(64));
+  const visitorEvent = doc(visitorDb, 'privatePushRestorationEvents', 'c'.repeat(64));
+
+  await assertFails(getDoc(ownerEvent));
+  await assertFails(getDocs(collection(ownerDb, 'privatePushRestorationEvents')));
+  await assertFails(setDoc(ownerEvent, { eventType: 'owner_reply' }));
+  await assertFails(updateDoc(ownerEvent, { status: 'exchanged' }));
+  await assertFails(deleteDoc(ownerEvent));
+  await assertFails(getDoc(visitorEvent));
+  await assertFails(getDocs(collection(visitorDb, 'privatePushRestorationEvents')));
+  await assertFails(setDoc(visitorEvent, { eventType: 'owner_reply' }));
+});
+
+test('private visitor push outbox and delivery records are inaccessible to browsers', async () => {
+  const ownerDb = environment().authenticatedContext('owner_outbox_rules_01').firestore();
+  const visitorDb = environment().unauthenticatedContext().firestore();
+  const jobPath = ['privatePushOutbox', `push_${'d'.repeat(64)}`] as const;
+  const ownerJob = doc(ownerDb, ...jobPath);
+  const visitorJob = doc(visitorDb, ...jobPath);
+  const ownerDelivery = doc(ownerDb, ...jobPath, 'deliveries', 'e'.repeat(64));
+  const visitorDelivery = doc(visitorDb, ...jobPath, 'deliveries', 'e'.repeat(64));
+
+  await assertFails(getDoc(ownerJob));
+  await assertFails(getDocs(collection(ownerDb, 'privatePushOutbox')));
+  await assertFails(setDoc(ownerJob, { status: 'pending' }));
+  await assertFails(updateDoc(ownerJob, { status: 'complete' }));
+  await assertFails(deleteDoc(ownerJob));
+  await assertFails(getDoc(visitorJob));
+  await assertFails(setDoc(visitorJob, { status: 'pending' }));
+  await assertFails(getDoc(ownerDelivery));
+  await assertFails(getDocs(collection(ownerDb, ...jobPath, 'deliveries')));
+  await assertFails(setDoc(ownerDelivery, { status: 'accepted' }));
+  await assertFails(updateDoc(ownerDelivery, { status: 'accepted' }));
+  await assertFails(deleteDoc(ownerDelivery));
+  await assertFails(getDoc(visitorDelivery));
+  await assertFails(setDoc(visitorDelivery, { status: 'accepted' }));
+});
+
 test('messaging rule hardening preserves owner access to unrelated vehicle records', async () => {
   const fixture = await seedMessagingRulesFixture();
   const db = environment().authenticatedContext(fixture.ownerUid).firestore();
