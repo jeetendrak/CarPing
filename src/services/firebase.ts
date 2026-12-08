@@ -14,6 +14,8 @@ import {
 import productionFirebaseConfig from '../../firebase-applet-config.json';
 import stagingFirebaseConfig from '../../firebase-applet-config.staging.json';
 
+declare const __CARPING_FIREBASE_EMULATOR_PROJECT_ID__: string;
+
 // Vite defines import.meta.env in the browser build.
 // Node.js test execution through tsx may not provide it.
 const viteEnv = (
@@ -22,6 +24,7 @@ const viteEnv = (
       DEV?: boolean;
       MODE?: string;
       VITE_CARPING_ENV?: string;
+      VITE_API_BASE_URL?: string;
       VITE_USE_FIRESTORE_EMULATOR?: string;
       VITE_USE_FIREBASE_AUTH_EMULATOR?: string;
     };
@@ -43,11 +46,9 @@ if (
   );
 }
 
-const firebaseConfig = isStagingBuild
+const configuredFirebase = isStagingBuild
   ? stagingFirebaseConfig
   : productionFirebaseConfig;
-
-const app = initializeApp(firebaseConfig);
 
 const useLocalFirestoreEmulator =
   viteEnv?.DEV === true &&
@@ -68,6 +69,30 @@ if (
   );
 }
 
+const emulatorProjectId =
+  typeof __CARPING_FIREBASE_EMULATOR_PROJECT_ID__ === 'string'
+    ? __CARPING_FIREBASE_EMULATOR_PROJECT_ID__.trim()
+    : '';
+const useLocalFirebaseEmulators =
+  viteEnv?.DEV === true && useLocalFirestoreEmulator && useLocalAuthEmulator;
+
+if (
+  useLocalFirebaseEmulators &&
+  !/^demo-[a-z0-9-]{1,60}$/.test(emulatorProjectId)
+) {
+  throw new Error(
+    '[CarPing Security] Local Firebase emulators require FIREBASE_EMULATOR_PROJECT_ID with a demo-* value.'
+  );
+}
+
+// Keep the applet's staging/production configuration intact. Only the in-memory
+// client config switches project IDs when both loopback emulators are enabled.
+const firebaseConfig = useLocalFirebaseEmulators
+  ? { ...configuredFirebase, projectId: emulatorProjectId }
+  : configuredFirebase;
+
+const app = initializeApp(firebaseConfig);
+
 const activeFirestoreDatabaseId = useLocalFirestoreEmulator
   ? '(default)'
   : firebaseConfig.firestoreDatabaseId;
@@ -79,7 +104,7 @@ export const db = useLocalFirestoreEmulator
 if (useLocalFirestoreEmulator) {
   connectFirestoreEmulator(db, '127.0.0.1', 8080);
   console.info(
-    '[CarPing] Firestore connected to local emulator (default database).'
+    `[CarPing] Firestore emulator connected (project ${firebaseConfig.projectId}, 127.0.0.1:8080, default database).`
   );
 }
 
@@ -88,7 +113,7 @@ export const auth = getAuth(app);
 if (useLocalAuthEmulator) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099');
   console.info(
-    '[CarPing] Firebase Authentication connected to local emulator.'
+    `[CarPing] Firebase Authentication emulator connected (project ${firebaseConfig.projectId}, 127.0.0.1:9099).`
   );
 }
 

@@ -25,6 +25,18 @@ const carpingEnvironment = resolveCarPingEnvironment(process.env.CARPING_ENV);
 
 export const IS_STAGING_ENVIRONMENT = carpingEnvironment === 'staging';
 
+export function isProductionFirebaseRuntime(
+  nodeEnvironment: string | undefined,
+  carpingEnvironmentValue: string | undefined
+): boolean {
+  return nodeEnvironment === 'production' || carpingEnvironmentValue === 'production';
+}
+
+const isProductionRuntime = isProductionFirebaseRuntime(
+  process.env.NODE_ENV,
+  carpingEnvironment
+);
+
 const configFilename = IS_STAGING_ENVIRONMENT
   ? 'firebase-applet-config.staging.json'
   : 'firebase-applet-config.json';
@@ -62,7 +74,7 @@ const isLoopbackFirestoreEmulator =
 
 if (
   firestoreEmulatorHost &&
-  (!isLoopbackFirestoreEmulator || process.env.NODE_ENV === 'production')
+  (!isLoopbackFirestoreEmulator || isProductionRuntime)
 ) {
   throw new Error(
     'CarPing local Firestore emulator mode accepts only a loopback host and is forbidden in production.'
@@ -79,7 +91,7 @@ const isLoopbackAuthEmulator =
 
 if (
   authEmulatorHost &&
-  (!isLoopbackAuthEmulator || process.env.NODE_ENV === 'production')
+  (!isLoopbackAuthEmulator || isProductionRuntime)
 ) {
   throw new Error(
     'CarPing local Authentication emulator mode accepts only a loopback host and is forbidden in production.'
@@ -91,11 +103,11 @@ const isIsolatedFirestoreEmulatorTest =
 
 const isLocalFirestoreEmulator =
   process.env.NODE_ENV !== 'test' &&
-  process.env.NODE_ENV !== 'production' &&
+  !isProductionRuntime &&
   isLoopbackFirestoreEmulator;
 
 const isLocalAuthEmulator =
-  process.env.NODE_ENV !== 'production' &&
+  !isProductionRuntime &&
   isLoopbackAuthEmulator;
 
 // Require both emulators together for normal local development. This avoids
@@ -106,6 +118,28 @@ if (
 ) {
   throw new Error(
     '[CarPing Security] Local Firestore and Authentication emulators must be enabled together.'
+  );
+}
+
+export function resolveFirebaseEmulatorProjectId(value: string | undefined): string {
+  const projectId = value?.trim() || '';
+  if (!/^demo-[a-z0-9-]{1,60}$/.test(projectId)) {
+    throw new Error(
+      'FIREBASE_EMULATOR_PROJECT_ID must be an explicit demo-* project ID.'
+    );
+  }
+  return projectId;
+}
+
+if (isLocalFirestoreEmulator) {
+  // The emulator project is separate from the staging/production applet config.
+  // Both SDKs use this exact ID; the original configuration files stay intact.
+  parsedConfig.projectId = resolveFirebaseEmulatorProjectId(
+    process.env.FIREBASE_EMULATOR_PROJECT_ID
+  );
+} else if (process.env.FIREBASE_EMULATOR_PROJECT_ID?.trim()) {
+  throw new Error(
+    'FIREBASE_EMULATOR_PROJECT_ID may be set only when both local Firebase emulators are enabled.'
   );
 }
 
@@ -161,10 +195,23 @@ if (isIsolatedFirestoreEmulatorTest) {
   // environment variables direct both Admin SDK services to loopback emulators.
   // No production service-account key is required.
   const localEmulatorAppName = 'carping-local-firestore-emulator';
+  // Emulator endpoints do not require Google credentials. An ephemeral local
+  // service-account key satisfies Admin SDK initialization without probing GCE
+  // metadata for Application Default Credentials. Firestore/Auth are pinned to
+  // the loopback emulator hosts above; this key is never persisted or reused.
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const localEmulatorCredential = cert({
+    projectId: firebaseConfig.projectId,
+    clientEmail: 'carping-local-emulator@demo.invalid',
+    privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  });
 
   adminApp = getApps().find((app) => app.name === localEmulatorAppName)
     ?? initializeApp(
-      { projectId: firebaseConfig.projectId },
+      {
+        projectId: firebaseConfig.projectId,
+        credential: localEmulatorCredential,
+      },
       localEmulatorAppName
     );
 
@@ -174,6 +221,9 @@ if (isIsolatedFirestoreEmulatorTest) {
 
   adminDb = getAdminFirestore(adminApp, ACTIVE_FIRESTORE_DATABASE_ID);
   adminAuth = getAuth(adminApp);
+  console.info(
+    `[CarPing] Firebase Admin emulators active (project ${firebaseConfig.projectId}, Firestore ${firestoreEmulatorHost}, Auth ${authEmulatorHost}).`
+  );
 } else if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY) {
   try {
     const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_KEY);

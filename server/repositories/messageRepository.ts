@@ -61,6 +61,15 @@ export interface ServerConversationSnapshot {
   vehicleLabel?: string;
   issueCategory?: string;
   updatedAt?: unknown;
+  messageSequence?: number;
+  lastMessage?: ConversationMessageSummary;
+}
+
+export interface ConversationMessageSummary {
+  messageId: string;
+  senderType: Extract<MessageSenderType, 'visitor' | 'owner'>;
+  text: string;
+  sequence?: number;
 }
 
 export interface PublicCapabilitySnapshot {
@@ -75,6 +84,7 @@ export interface PublicCapabilitySnapshot {
 export interface IdempotencySnapshot {
   conversationId: string;
   messageId: string;
+  alertId?: string;
   actorScopeHash: string;
   requestFingerprint: string;
   createdAt?: unknown;
@@ -90,8 +100,25 @@ export interface PrivatePushOutboxJobInput {
   expiresAt: Date;
 }
 
+/** Private, owner-scoped notification event. Never expose visitor capability data. */
+export interface PrivateOwnerNotificationEvent {
+  messageId: string;
+  conversationId: string;
+  sequence: number;
+  text: string;
+  alertId?: string;
+  vehicleLabel?: string;
+  issueCategory?: string;
+}
+
+export interface OwnerNotificationEventPage {
+  events: PrivateOwnerNotificationEvent[];
+  hasMore: boolean;
+}
+
 export interface ConversationMessageSummaryUpdate {
   status: ConversationStatus;
+  lastMessage?: ConversationMessageSummary;
 }
 
 export interface InitialConversationBundle {
@@ -120,10 +147,20 @@ export interface MessagePage {
   conflictMessageIds?: string[];
 }
 
+export interface MessageDeltaPage {
+  messages: StoredMessagePageRecord[];
+  hasMore: boolean;
+}
+
 export interface MessageTransaction {
   getConversation(conversationId: string): Promise<ServerConversationSnapshot | null>;
   getPublicCapability(visitorTokenHash: string): Promise<PublicCapabilitySnapshot | null>;
   getIdempotencyRecord(id: string): Promise<IdempotencySnapshot | null>;
+  getOwnerNotificationCounter(ownerUid: string): Promise<number>;
+  createOwnerNotificationEvent(
+    ownerUid: string,
+    event: PrivateOwnerNotificationEvent,
+  ): void;
   createInitialConversation(bundle: InitialConversationBundle): void;
   createMessage(conversationId: string, message: CanonicalMessage): void;
   createIdempotencyRecord(id: string, record: PrivateIdempotencyRecord): void;
@@ -140,6 +177,11 @@ export interface MessageRepository {
     limit: number;
     cursor?: string;
   }): Promise<MessagePage>;
+  getCanonicalMessageDeltaPage(params: {
+    conversationId: string;
+    limit: number;
+    afterSequence: number;
+  }): Promise<MessageDeltaPage>;
   getCompatibleMessagePage(params: {
     conversationId: string;
     visitorTokenHash: string;
@@ -147,6 +189,12 @@ export interface MessageRepository {
     cursor?: string;
   }): Promise<MessagePage>;
   getOwnerConversations(ownerUid: string): Promise<ServerConversationSnapshot[]>;
+  getOwnerNotificationSequence(ownerUid: string): Promise<number>;
+  getOwnerNotificationEvents(params: {
+    ownerUid: string;
+    afterSequence: number;
+    limit: number;
+  }): Promise<OwnerNotificationEventPage>;
 }
 
 interface SnapshotLike {
@@ -161,7 +209,7 @@ interface TransactionAdapter {
 }
 
 interface PageQueryAdapter {
-  where(field: string, operator: '==', value: unknown): PageQueryAdapter;
+  where(field: string, operator: '==' | '>', value: unknown): PageQueryAdapter;
   orderBy(field: FieldPath | string, direction?: 'asc' | 'desc'): PageQueryAdapter;
   startAfter(...values: unknown[]): PageQueryAdapter;
   limit(value: number): PageQueryAdapter;
@@ -182,6 +230,7 @@ const MAX_PAGE_SIZE = 100;
 const MAX_TRANSACTION_READS = 10;
 const MAX_TRANSACTION_WRITES = 10;
 const IDEMPOTENCY_COLLECTION = 'privateMessageIdempotency';
+const OWNER_NOTIFICATION_FEEDS_COLLECTION = 'privateOwnerNotificationFeeds';
 const FIRESTORE_MIN_SECONDS = -62_135_596_800;
 const FIRESTORE_MAX_SECONDS = 253_402_300_799;
 
@@ -191,7 +240,13 @@ export type RepositoryRuntimeMode = 'server' | 'local_emulator' | 'test_emulator
 export function assertSafeRepositoryEnvironment(
   environment: NodeJS.ProcessEnv = process.env,
 ): RepositoryRuntimeMode {
-  if (!['production', 'staging'].includes(environment.CARPING_ENV || '')) {
+  const isLocalDevelopment =
+    environment.NODE_ENV === 'development' &&
+    environment.CARPING_ENV === 'development';
+  if (
+    !['production', 'staging'].includes(environment.CARPING_ENV || '') &&
+    !isLocalDevelopment
+  ) {
     throw new TransactionUnavailableError();
   }
 
@@ -216,6 +271,14 @@ export function assertSafeRepositoryEnvironment(
     return 'test_emulator';
   }
 
+  if (isLocalDevelopment) {
+    const projectId = environment.FIREBASE_EMULATOR_PROJECT_ID || '';
+    if (!isLoopback(authHost) || !projectId.startsWith('demo-')) {
+      throw new TransactionUnavailableError();
+    }
+    return 'local_emulator';
+  }
+
   if (environment.CARPING_ENV !== 'staging' || !isLoopback(authHost)) {
     throw new TransactionUnavailableError();
   }
@@ -236,6 +299,87 @@ function validateVisitorTokenHash(value: unknown): asserts value is string {
 
 function validateIdempotencyDocumentId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !IDEMPOTENCY_DOCUMENT_ID_PATTERN.test(value)) invalidArgument();
+}
+
+function safeOwnerNotificationCounter(snapshot: SnapshotLike): number {
+  if (!snapshot.exists) return 0;
+  const value = snapshot.data();
+  if (
+    !isPlainObject(value) ||
+    !Number.isSafeInteger(value.sequence) ||
+    (value.sequence as number) < 0
+  ) {
+    throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_OWNER_NOTIFICATION_COUNTER');
+  }
+  return value.sequence as number;
+}
+
+function validateOwnerNotificationEvent(
+  event: PrivateOwnerNotificationEvent,
+): Record<string, unknown> {
+  if (
+    !isPlainObject(event) ||
+    typeof event.messageId !== 'string' ||
+    typeof event.conversationId !== 'string' ||
+    !Number.isSafeInteger(event.sequence) ||
+    event.sequence < 1 ||
+    typeof event.text !== 'string' ||
+    event.text.trim().length === 0 ||
+    event.text.length > 1000 ||
+    Object.keys(event).some((key) => ![
+      'messageId', 'conversationId', 'sequence', 'text',
+      'alertId', 'vehicleLabel', 'issueCategory',
+    ].includes(key))
+  ) invalidArgument();
+
+  validateId(event.messageId);
+  validateId(event.conversationId);
+  for (const key of ['alertId', 'vehicleLabel', 'issueCategory'] as const) {
+    const value = event[key];
+    if (value !== undefined && (typeof value !== 'string' || value.length > 256)) {
+      invalidArgument();
+    }
+  }
+  return { ...event };
+}
+
+function safeOwnerNotificationEvent(
+  documentId: string,
+  value: unknown,
+): PrivateOwnerNotificationEvent {
+  validateId(documentId);
+  if (
+    !isPlainObject(value) ||
+    value.messageId !== documentId ||
+    typeof value.conversationId !== 'string' ||
+    !Number.isSafeInteger(value.sequence) ||
+    (value.sequence as number) < 1 ||
+    typeof value.text !== 'string' ||
+    value.text.trim().length === 0 ||
+    value.text.length > 1000 ||
+    Object.keys(value).some((key) => ![
+      'messageId', 'conversationId', 'sequence', 'text',
+      'alertId', 'vehicleLabel', 'issueCategory',
+    ].includes(key))
+  ) {
+    throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_OWNER_NOTIFICATION_EVENT');
+  }
+  validateId(value.conversationId);
+  for (const key of ['alertId', 'vehicleLabel', 'issueCategory'] as const) {
+    const field = value[key];
+    if (field !== undefined && (typeof field !== 'string' || field.length > 256)) {
+      throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_OWNER_NOTIFICATION_EVENT');
+    }
+  }
+  return {
+    messageId: documentId,
+    conversationId: value.conversationId,
+    sequence: value.sequence as number,
+    text: value.text,
+    ...(typeof value.alertId === 'string' ? { alertId: value.alertId } : {}),
+    ...(typeof value.vehicleLabel === 'string' ? { vehicleLabel: value.vehicleLabel } : {}),
+    ...(typeof value.issueCategory === 'string' ? { issueCategory: value.issueCategory } : {}),
+  };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -280,13 +424,37 @@ function safeConversationSnapshot(snapshot: SnapshotLike): ServerConversationSna
   if (
     typeof value.conversationId !== 'string' ||
     typeof value.ownerId !== 'string' ||
-    typeof value.status !== 'string'
+    typeof value.status !== 'string' ||
+    (value.messageSequence !== undefined &&
+      (!Number.isSafeInteger(value.messageSequence) || (value.messageSequence as number) < 0))
   ) {
     throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_CONVERSATION_DOCUMENT');
   }
   validateId(value.conversationId);
   if (!['new', 'active', 'waiting_for_owner', 'waiting_for_visitor', 'resolved', 'closed', 'expired', 'suspended'].includes(value.status)) {
     throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_CONVERSATION_DOCUMENT');
+  }
+  let lastMessage: ConversationMessageSummary | undefined;
+  if (value.lastMessage !== undefined) {
+    const summary = value.lastMessage;
+    if (
+      !isPlainObject(summary) ||
+      typeof summary.messageId !== 'string' ||
+      !['visitor', 'owner'].includes(String(summary.senderType)) ||
+      typeof summary.text !== 'string' ||
+      summary.text.length > 1000 ||
+      (summary.sequence !== undefined &&
+        (!Number.isSafeInteger(summary.sequence) || (summary.sequence as number) < 1))
+    ) {
+      throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_CONVERSATION_DOCUMENT');
+    }
+    validateId(summary.messageId);
+    lastMessage = {
+      messageId: summary.messageId,
+      senderType: summary.senderType as ConversationMessageSummary['senderType'],
+      text: summary.text,
+      ...(typeof summary.sequence === 'number' ? { sequence: summary.sequence } : {}),
+    };
   }
   return {
     conversationId: value.conversationId,
@@ -297,6 +465,8 @@ function safeConversationSnapshot(snapshot: SnapshotLike): ServerConversationSna
     ...(typeof value.vehicleLabel === 'string' ? { vehicleLabel: value.vehicleLabel } : {}),
     ...(typeof value.issueCategory === 'string' ? { issueCategory: value.issueCategory } : {}),
     ...(value.updatedAt !== undefined ? { updatedAt: value.updatedAt } : {}),
+    ...(typeof value.messageSequence === 'number' ? { messageSequence: value.messageSequence } : {}),
+    ...(lastMessage ? { lastMessage } : {}),
   };
 }
 
@@ -316,9 +486,14 @@ function safeIdempotencySnapshot(snapshot: SnapshotLike): IdempotencySnapshot | 
   }
   validateId(value.conversationId);
   validateId(value.messageId);
+  if (value.alertId !== undefined && typeof value.alertId !== 'string') {
+    throw new MessageRepositoryError('TRANSACTION_FAILED', 'INVALID_IDEMPOTENCY_DOCUMENT');
+  }
+  if (typeof value.alertId === 'string') validateId(value.alertId);
   return {
     conversationId: value.conversationId,
     messageId: value.messageId,
+    ...(typeof value.alertId === 'string' ? { alertId: value.alertId } : {}),
     actorScopeHash: value.actorScopeHash,
     requestFingerprint: value.requestFingerprint,
     ...(value.createdAt !== undefined ? { createdAt: value.createdAt } : {}),
@@ -334,7 +509,7 @@ function validateCanonicalMessage(
   validateId(message.messageId);
 
   const commonKeys = [
-    'messageId', 'conversationId', 'text', 'channel', 'createdAt', 'schemaVersion', 'senderType',
+    'messageId', 'conversationId', 'text', 'channel', 'createdAt', 'schemaVersion', 'senderType', 'sequence',
   ];
   const allowedKeys = message.senderType === 'owner'
     ? [...commonKeys, 'senderId']
@@ -346,6 +521,7 @@ function validateCanonicalMessage(
     message.text.length > 1000 ||
     !['web', 'whatsapp'].includes(message.channel) ||
     message.schemaVersion !== 1 ||
+    (message.sequence !== undefined && (!Number.isSafeInteger(message.sequence) || message.sequence < 1)) ||
     message.createdAt === undefined ||
     !['visitor', 'owner', 'system'].includes(message.senderType)
   ) {
@@ -371,6 +547,7 @@ function validateIdempotencyRecord(
     !isPlainObject(record) ||
     typeof record.conversationId !== 'string' ||
     typeof record.messageId !== 'string' ||
+    (record.alertId !== undefined && typeof record.alertId !== 'string') ||
     typeof record.actorScopeHash !== 'string' ||
     !HASH_PATTERN.test(record.actorScopeHash) ||
     typeof record.requestFingerprint !== 'string' ||
@@ -381,8 +558,9 @@ function validateIdempotencyRecord(
   }
   validateId(record.conversationId);
   validateId(record.messageId);
+  if (typeof record.alertId === 'string') validateId(record.alertId);
   const allowedKeys = new Set([
-    'conversationId', 'messageId', 'actorScopeHash', 'requestFingerprint', 'createdAt',
+    'conversationId', 'messageId', 'alertId', 'actorScopeHash', 'requestFingerprint', 'createdAt',
   ]);
   if (Object.keys(record).some((key) => !allowedKeys.has(key))) invalidArgument();
   return { ...record };
@@ -391,14 +569,28 @@ function validateIdempotencyRecord(
 function validateConversationUpdate(update: ConversationMessageSummaryUpdate): void {
   if (
     !isPlainObject(update) ||
-    Object.keys(update).length !== 1 ||
     !('status' in update) ||
+    Object.keys(update).some((key) => !['status', 'lastMessage'].includes(key)) ||
     ![
       'new', 'active', 'waiting_for_owner', 'waiting_for_visitor',
       'resolved', 'closed', 'expired', 'suspended',
     ].includes(update.status as string)
   ) {
     invalidArgument();
+  }
+  if (update.lastMessage !== undefined) {
+    const summary = update.lastMessage;
+    if (
+      !isPlainObject(summary) ||
+      Object.keys(summary).some((key) => !['messageId', 'senderType', 'text', 'sequence'].includes(key)) ||
+      typeof summary.messageId !== 'string' ||
+      !['visitor', 'owner'].includes(String(summary.senderType)) ||
+      typeof summary.text !== 'string' ||
+      summary.text.trim().length === 0 ||
+      summary.text.length > 1000 ||
+      !Number.isSafeInteger(summary.sequence) || (summary.sequence as number) < 1
+    ) invalidArgument();
+    validateId(summary.messageId);
   }
 }
 
@@ -480,6 +672,7 @@ function toStoredMessage(
       typeof value.text !== 'string' ||
       value.text.trim().length === 0 ||
       value.text.length > 1000 ||
+      (value.sequence !== undefined && (!Number.isSafeInteger(value.sequence) || (value.sequence as number) < 1)) ||
       !['web', 'whatsapp'].includes(String(value.channel)) ||
       !isTimestampLike(value.createdAt) ||
       (value.senderType === 'owner'
@@ -496,6 +689,7 @@ function toStoredMessage(
       text: value.text as string,
       channel: value.channel as CanonicalMessage['channel'],
       createdAt: value.createdAt,
+      ...(typeof value.sequence === 'number' ? { sequence: value.sequence } : {}),
       schemaVersion: 1,
     } as CanonicalMessage;
   }
@@ -546,10 +740,11 @@ async function readOrderedMessageDocuments(
   collectionPath: string,
   limit: number,
   cursor?: MessageCursor,
+  direction: 'asc' | 'desc' = 'desc',
 ): Promise<Array<{ id: string; data(): unknown }>> {
   let query = db.collection(collectionPath)
-    .orderBy('createdAt', 'desc')
-    .orderBy(FieldPath.documentId(), 'desc');
+    .orderBy('createdAt', direction)
+    .orderBy(FieldPath.documentId(), direction);
   if (cursor) query = query.startAfter(cursor.createdAt, cursor.documentId);
   const snapshot = await query.limit(limit + 1).get();
   return snapshot.docs;
@@ -600,6 +795,7 @@ function createRepository(
           let readCount = 0;
           let writeCount = 0;
           const writtenPaths = new Set<string>();
+          const ownerNotificationCounters = new Map<string, { sequence: number; exists: boolean }>();
           const ensureActive = () => {
             if (!active) throw new MessageRepositoryError('TRANSACTION_FACADE_CLOSED');
           };
@@ -654,6 +850,50 @@ function createRepository(
                 return safeIdempotencySnapshot(snapshot);
               });
             },
+            async getOwnerNotificationCounter(ownerUid) {
+              validateId(ownerUid);
+              if (ownerNotificationCounters.has(ownerUid)) invalidArgument();
+              return read(async () => {
+                const snapshot = await transaction.get(
+                  db.doc(`${OWNER_NOTIFICATION_FEEDS_COLLECTION}/${ownerUid}`),
+                );
+                const sequence = safeOwnerNotificationCounter(snapshot);
+                ownerNotificationCounters.set(ownerUid, {
+                  sequence,
+                  exists: snapshot.exists,
+                });
+                return sequence;
+              });
+            },
+            createOwnerNotificationEvent(ownerUid, event) {
+              ensureActive();
+              validateId(ownerUid);
+              const counter = ownerNotificationCounters.get(ownerUid);
+              if (!counter) invalidArgument();
+              const payload = validateOwnerNotificationEvent(event);
+              if (event.sequence !== counter.sequence + 1) invalidArgument();
+
+              const counterPath = `${OWNER_NOTIFICATION_FEEDS_COLLECTION}/${ownerUid}`;
+              const eventPath = `${counterPath}/events/${event.messageId}`;
+              beginWrite(counterPath);
+              if (counter.exists) {
+                transaction.update(db.doc(counterPath), {
+                  sequence: event.sequence,
+                  updatedAt: FieldValue.serverTimestamp(),
+                });
+              } else {
+                transaction.create(db.doc(counterPath), {
+                  sequence: event.sequence,
+                  updatedAt: FieldValue.serverTimestamp(),
+                });
+              }
+              beginWrite(eventPath);
+              transaction.create(db.doc(eventPath), payload);
+              ownerNotificationCounters.set(ownerUid, {
+                sequence: event.sequence,
+                exists: true,
+              });
+            },
             createInitialConversation(bundle) {
               ensureActive();
               validateId(bundle.alertId);
@@ -676,7 +916,14 @@ function createRepository(
                 !['new', 'active', 'waiting_for_owner', 'waiting_for_visitor', 'resolved', 'closed', 'expired', 'suspended'].includes(bundle.conversation.status) ||
                 bundle.capability.status !== bundle.conversation.status ||
                 bundle.alert.status !== projectConversationStatusToAlert(bundle.conversation.status as ConversationStatus) ||
-                bundle.message.senderType !== 'visitor'
+                bundle.message.senderType !== 'visitor' ||
+                bundle.message.conversationId !== bundle.conversationId ||
+                bundle.conversation.messageSequence !== bundle.message.sequence ||
+                !isPlainObject(bundle.conversation.lastMessage) ||
+                bundle.conversation.lastMessage.messageId !== bundle.message.messageId ||
+                bundle.conversation.lastMessage.senderType !== 'visitor' ||
+                bundle.conversation.lastMessage.text !== bundle.message.text ||
+                bundle.conversation.lastMessage.sequence !== bundle.message.sequence
               ) invalidArgument();
               const alertPath = `alerts/${bundle.alertId}`;
               const conversationPath = `conversations/${bundle.conversationId}`;
@@ -738,6 +985,10 @@ function createRepository(
               transaction.update(db.doc(path), {
                 status: update.status,
                 updatedAt: FieldValue.serverTimestamp(),
+                ...(update.lastMessage ? {
+                  lastMessage: update.lastMessage,
+                  messageSequence: update.lastMessage.sequence,
+                } : {}),
               });
             },
             updatePublicCapability(visitorTokenHash, update) {
@@ -808,6 +1059,33 @@ function createRepository(
           })
           : undefined;
         return { messages, ...(nextCursor ? { nextCursor } : {}) };
+      } catch (error) {
+        if (error instanceof MessageRepositoryError) throw error;
+        throw new MessageRepositoryError('TRANSACTION_FAILED', firebaseDiagnosticCode(error));
+      }
+    },
+
+    async getCanonicalMessageDeltaPage({ conversationId, limit, afterSequence }): Promise<MessageDeltaPage> {
+      validateId(conversationId);
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) invalidArgument();
+      if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) invalidArgument();
+      const db = await requireDb();
+
+      try {
+        const snapshot = await db.collection(`conversations/${conversationId}/messages`)
+          .where('sequence', '>', afterSequence)
+          .orderBy('sequence', 'asc')
+          .orderBy(FieldPath.documentId(), 'asc')
+          .limit(limit + 1)
+          .get();
+        const docs = snapshot.docs;
+        const hasMore = docs.length > limit;
+        return {
+          messages: docs.slice(0, limit).map((document) =>
+            toStoredMessage(conversationId, document.id, document.data())
+          ),
+          hasMore,
+        };
       } catch (error) {
         if (error instanceof MessageRepositoryError) throw error;
         throw new MessageRepositoryError('TRANSACTION_FAILED', firebaseDiagnosticCode(error));
@@ -898,6 +1176,62 @@ function createRepository(
         throw new MessageRepositoryError('TRANSACTION_FAILED', firebaseDiagnosticCode(error));
       }
     },
+
+    async getOwnerNotificationSequence(ownerUid: string): Promise<number> {
+      validateId(ownerUid);
+      const db = await requireDb();
+      try {
+        const snapshot = await db.doc(
+          `${OWNER_NOTIFICATION_FEEDS_COLLECTION}/${ownerUid}`,
+        );
+        // Use a read-only transaction so the same adapter contract remains
+        // independent of Admin SDK snapshot convenience methods.
+        const result = await db.runTransaction(async (transaction) => {
+          const counter = await transaction.get(snapshot);
+          return safeOwnerNotificationCounter(counter);
+        });
+        return result;
+      } catch (error) {
+        if (error instanceof MessageRepositoryError) throw error;
+        throw new MessageRepositoryError('TRANSACTION_FAILED', firebaseDiagnosticCode(error));
+      }
+    },
+
+    async getOwnerNotificationEvents({
+      ownerUid,
+      afterSequence,
+      limit,
+    }): Promise<OwnerNotificationEventPage> {
+      validateId(ownerUid);
+      if (
+        !Number.isSafeInteger(afterSequence) ||
+        afterSequence < 0 ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > MAX_PAGE_SIZE
+      ) invalidArgument();
+
+      const db = await requireDb();
+      try {
+        const snapshot = await db.collection(
+          `${OWNER_NOTIFICATION_FEEDS_COLLECTION}/${ownerUid}/events`,
+        )
+          .where('sequence', '>', afterSequence)
+          .orderBy('sequence', 'asc')
+          .limit(limit + 1)
+          .get();
+        const hasMore = snapshot.docs.length > limit;
+        return {
+          events: snapshot.docs.slice(0, limit).map((document) =>
+            safeOwnerNotificationEvent(document.id, document.data()),
+          ),
+          hasMore,
+        };
+      } catch (error) {
+        if (error instanceof MessageRepositoryError) throw error;
+        throw new MessageRepositoryError('TRANSACTION_FAILED', firebaseDiagnosticCode(error));
+      }
+    },
   };
 }
 
@@ -954,10 +1288,16 @@ export const messageRepository: MessageRepository = {
     .runMessageTransaction(work),
   getCanonicalMessagePage: (params) => createRepository(getProductionAdminDb)
     .getCanonicalMessagePage(params),
+  getCanonicalMessageDeltaPage: (params) => createRepository(getProductionAdminDb)
+    .getCanonicalMessageDeltaPage(params),
   getCompatibleMessagePage: (params) => createRepository(getProductionAdminDb)
     .getCompatibleMessagePage(params),
   getOwnerConversations: (ownerUid) => createRepository(getProductionAdminDb)
     .getOwnerConversations(ownerUid),
+  getOwnerNotificationSequence: (ownerUid) => createRepository(getProductionAdminDb)
+    .getOwnerNotificationSequence(ownerUid),
+  getOwnerNotificationEvents: (params) => createRepository(getProductionAdminDb)
+    .getOwnerNotificationEvents(params),
 };
 
 /** Explicit dependency seam for unit tests; production code must use messageRepository. */

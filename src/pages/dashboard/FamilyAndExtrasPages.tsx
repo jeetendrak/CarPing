@@ -30,6 +30,7 @@ import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { FULLSTACK_APP_ORIGIN, isJsonResponse } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
+import { prepareContactNumberUpdate } from '../../services/contactNumber.ts';
 import type {
   EmergencyContact,
   HouseholdMember,
@@ -794,14 +795,23 @@ export function SettingsPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser) return;
+    const contactUpdate = prepareContactNumberUpdate({
+      previousPhone: privateProfile?.phone,
+      previousWhatsAppNumber: privateProfile?.whatsappNumber,
+      phone,
+      whatsappNumber,
+    });
+    if (!contactUpdate) {
+      setSavedMsg('Enter a valid Indian or international phone number.');
+      return;
+    }
     await updateDoc(doc(db, 'users', firebaseUser.uid), {
       fullName: profile?.fullName || firebaseUser.displayName || 'CarPing User',
       preferredLanguage: language,
       updatedAt: serverTimestamp(),
     });
     await updateDoc(doc(db, 'privateProfiles', firebaseUser.uid), {
-      phone,
-      whatsappNumber,
+      ...contactUpdate,
       preferences: prefs,
       privacySettings: privacy,
       updatedAt: serverTimestamp(),
@@ -846,7 +856,7 @@ export function SettingsPage() {
                 Contact &amp; Regional Preferences
               </h2>
               <p className="text-xs text-[#64748B]">
-                Your phone numbers remain strictly private and are never shown on public QR scan pages.
+              Your phone numbers remain private. Verification status stays unverified until CarPing adds a verification flow.
               </p>
             </div>
           </div>

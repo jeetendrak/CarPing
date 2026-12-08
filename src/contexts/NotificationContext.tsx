@@ -14,6 +14,10 @@ import { db, handleFirestoreError, OperationType } from '../services/firebase.ts
 import { toEpochMillis } from '../services/tagFallback.ts';
 import { apiFetch, isJsonResponse, parseJsonResponse } from '../services/apiClient.ts';
 import {
+  fetchOwnerConversationSnapshot,
+  type ConversationInboxItem,
+} from '../services/conversationInbox.ts';
+import {
   attachAudioUnlockListeners,
   getSoundVolumeStored,
   isAudioUnlocked,
@@ -29,22 +33,7 @@ import type {
   OrganizationMember,
 } from '../types/index.ts';
 
-interface NotificationConversation {
-  conversationId: string;
-  status: string;
-  alertId?: string;
-  vehicleLabel?: string;
-  issueCategory?: string;
-}
-
-interface NotificationMessage {
-  messageId: string;
-  conversationId: string;
-  senderType: 'visitor' | 'owner' | 'system';
-  text?: string;
-  message?: string;
-  createdAt?: unknown;
-}
+type NotificationConversation = ConversationInboxItem;
 
 export interface LiveNotificationItem {
   id: string;
@@ -78,6 +67,9 @@ interface NotificationContextValue {
   notifications: LiveNotificationItem[];
   activePopups: LiveNotificationItem[];
   unreadCount: number;
+  ownerConversations: NotificationConversation[];
+  ownerConversationsLoading: boolean;
+  ownerConversationsError: string;
   activeConversationId: string | null;
   setActiveConversationId: (conversationId: string | null) => void;
   soundEnabled: boolean;
@@ -115,6 +107,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const [orgIds, setOrgIds] = useState<string[]>([]);
   const [conversations, setConversations] = useState<NotificationConversation[]>([]);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [conversationsError, setConversationsError] = useState('');
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
 
   const soundEnabledRef = useRef(soundEnabled);
@@ -156,8 +150,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const knownAlertIdsRef = useRef<Set<string>>(new Set());
   const alertsInitializedRef = useRef<Set<string>>(new Set());
-  const knownMessageIdsRef = useRef<Set<string>>(new Set());
-  const convMsgsInitializedRef = useRef<Set<string>>(new Set());
+  const messageDeltaCursorRef = useRef<string | undefined>(undefined);
   const popupTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const dismissPopup = useCallback((id: string) => {
@@ -250,12 +243,13 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     knownAlertIdsRef.current.clear();
     alertsInitializedRef.current.clear();
-    knownMessageIdsRef.current.clear();
-    convMsgsInitializedRef.current.clear();
+    messageDeltaCursorRef.current = undefined;
     setNotifications([]);
     setActivePopups([]);
     setOrgIds([]);
     setConversations([]);
+    setConversationsLoading(Boolean(firebaseUser));
+    setConversationsError('');
   }, [firebaseUser?.uid]);
 
   // Cleanup active timers on unmount
@@ -378,24 +372,82 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     };
   }, [firebaseUser, processAlertSnapshot]);
 
-  // Keep capability hashes out of browser-loaded conversation documents.
+  // Load conversation summaries through the authenticated API; conversation documents are server-only.
   useEffect(() => {
     if (!firebaseUser) {
       setConversations([]);
+      setConversationsLoading(false);
+      setConversationsError('');
       return;
     }
     let active = true;
-    const refresh = async () => {
+    let loaded = false;
+    let inFlight = false;
+    let immediateDrainPages = 0;
+    let controller: AbortController | null = null;
+    const refresh = async (isImmediateContinuation = false) => {
+      if (!active || inFlight) return;
+      if (!isImmediateContinuation) immediateDrainPages = 0;
+      inFlight = true;
+      let continuePaging = false;
+      controller = new AbortController();
       try {
-        const idToken = await firebaseUser.getIdToken();
-        const response = await apiFetch('/api/conversations', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
-        if (!isJsonResponse(response)) throw new Error('Conversation service unavailable.');
-        const data = await parseJsonResponse<{ conversations?: NotificationConversation[] }>(response);
-        if (response.ok && active) setConversations(data.conversations || []);
-      } catch {
-        // Existing in-app notifications remain available while the API recovers.
+        if (!loaded) setConversationsLoading(true);
+        const snapshot = await fetchOwnerConversationSnapshot(firebaseUser, {
+          request: apiFetch,
+          isJsonResponse,
+          parseJsonResponse,
+        }, controller.signal, messageDeltaCursorRef.current);
+        if (!active || controller.signal.aborted) return;
+        loaded = true;
+        setConversations(snapshot.conversations);
+        setConversationsError('');
+
+        if (!snapshot.messageDelta.reset) {
+          snapshot.messageDelta.messages.forEach((message) => {
+            if (!inAppAlertsEnabledRef.current) return;
+
+            const isChatCurrentlyOpen =
+              typeof window !== 'undefined' &&
+              window.location.pathname === '/dashboard/messages' &&
+              activeConversationIdRef.current === message.conversationId &&
+              document.visibilityState === 'visible';
+            if (isChatCurrentlyOpen) {
+              if (soundEnabledRef.current && soundAndPopupsFlagRef.current) {
+                void playNotificationSound('message', soundVolumeRef.current).then((ok) => {
+                  if (ok) setAudioUnlocked(true);
+                });
+              }
+              return;
+            }
+            pushNotification({
+              id: `msg_${message.messageId}`,
+              kind: 'message',
+              title: 'New Visitor Message',
+              subtitle: [message.issueCategory, message.vehicleLabel].filter(Boolean).join(' · '),
+              body: message.text,
+              targetPath: `/dashboard/messages?conversationId=${encodeURIComponent(message.conversationId)}`,
+              conversationId: message.conversationId,
+              alertId: message.alertId,
+              playSound: true,
+              showPopup: true,
+            });
+          });
+        }
+        messageDeltaCursorRef.current = snapshot.messageDelta.cursor;
+        continuePaging = snapshot.messageDelta.hasMore && immediateDrainPages < 3;
+      } catch (error) {
+        if (active && !(error instanceof Error && error.name === 'AbortError')) {
+          setConversationsError(error instanceof Error ? error.message : 'Unable to load conversations.');
+        }
+      }
+      finally {
+        inFlight = false;
+        if (active) setConversationsLoading(false);
+        if (active && continuePaging) {
+          immediateDrainPages += 1;
+          setTimeout(() => void refresh(true), 0);
+        }
       }
     };
     void refresh();
@@ -403,8 +455,9 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     return () => {
       active = false;
       clearInterval(timer);
+      controller?.abort();
     };
-  }, [firebaseUser]);
+  }, [firebaseUser, pushNotification]);
 
   // 2. Subscribe to Organization Alerts for Guards / Org Admins
   const orgIdsKey = orgIds.join(',');
@@ -426,84 +479,6 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       unsubs.forEach((u) => u());
     };
   }, [firebaseUser, orgIdsKey, processAlertSnapshot]);
-
-  // 3. Subscribe to Live Visitor Messages on Active Owner Conversations
-  const watchedConversations = useMemo(
-    () =>
-      conversations
-        .filter((c) => !['resolved', 'closed', 'expired', 'suspended'].includes(c.status))
-        .slice(0, 12),
-    [conversations]
-  );
-  const watchedConvKey = watchedConversations.map((c) => c.conversationId).join(',');
-
-  useEffect(() => {
-    if (!firebaseUser || watchedConversations.length === 0) return;
-
-    const unsubs = watchedConversations.map((conv) =>
-      onSnapshot(
-        collection(db, 'conversations', conv.conversationId, 'messages'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as NotificationMessage);
-          const isInitial = !convMsgsInitializedRef.current.has(conv.conversationId);
-
-          if (isInitial) {
-            convMsgsInitializedRef.current.add(conv.conversationId);
-            list.forEach((m) => knownMessageIdsRef.current.add(m.messageId));
-            return;
-          }
-
-          list.sort((a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt));
-          for (const m of list) {
-            if (knownMessageIdsRef.current.has(m.messageId)) continue;
-            knownMessageIdsRef.current.add(m.messageId);
-
-            if (m.senderType !== 'visitor') continue;
-            if (!inAppAlertsEnabledRef.current) continue;
-
-            const isChatCurrentlyOpen =
-              typeof window !== 'undefined' &&
-              window.location.pathname === '/dashboard/messages' &&
-              activeConversationIdRef.current === conv.conversationId &&
-              document.visibilityState === 'visible';
-
-            if (isChatCurrentlyOpen) {
-              // Chat window is already open & visible: play sound only, suppress popup
-              if (soundEnabledRef.current && soundAndPopupsFlagRef.current) {
-                void playNotificationSound('message', soundVolumeRef.current).then((ok) => {
-                  if (ok) setAudioUnlocked(true);
-                });
-              }
-              continue;
-            }
-
-            pushNotification({
-              id: `msg_${m.messageId}`,
-              kind: 'message',
-              title: `New Visitor Message`,
-              subtitle: [conv.issueCategory, conv.vehicleLabel].filter(Boolean).join(' · '),
-              body: m.text || m.message || '',
-              targetPath: `/dashboard/messages?conversationId=${encodeURIComponent(conv.conversationId)}`,
-              conversationId: conv.conversationId,
-              alertId: conv.alertId,
-              playSound: true,
-              showPopup: true,
-            });
-          }
-        },
-        (err) =>
-          handleFirestoreError(
-            err,
-            OperationType.LIST,
-            `conversations/${conv.conversationId}/messages`
-          )
-      )
-    );
-
-    return () => {
-      unsubs.forEach((u) => u());
-    };
-  }, [firebaseUser, watchedConvKey, pushNotification]);
 
   const setSoundEnabled = useCallback((enabled: boolean) => {
     setSoundEnabledState(enabled);
@@ -581,6 +556,9 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         notifications,
         activePopups,
         unreadCount,
+        ownerConversations: conversations,
+        ownerConversationsLoading: conversationsLoading,
+        ownerConversationsError: conversationsError,
         activeConversationId,
         setActiveConversationId,
         soundEnabled,

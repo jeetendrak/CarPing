@@ -90,7 +90,7 @@ Do **not** skip these steps or Google Sign-In / Auth will return `auth/unauthori
      - `https://gen-lang-client-0377207349.firebaseapp.com/__/auth/handler`
      - `https://carping.learncraft.in/__/auth/handler` (if custom auth domain is ever used)
 4. **Firestore Rules Deployment:**
-   - Existing `/firestore.rules` remain compatible with the split deployment. If updated later, deploy via `firebase deploy --only firestore:rules`.
+   - Production rules and indexes target the named Firestore database configured in `firebase.json`. After reviewing a rules/index change, deploy explicitly with `firebase deploy --config firebase.json --only firestore:rules,firestore:indexes --project gen-lang-client-0377207349`. This command is not part of the application deployment workflow.
 
 ---
 
@@ -155,15 +155,15 @@ Phase 2 stores encrypted subscriptions and per-conversation consent bindings. Ph
 - Use the separate Render staging blueprint in `render.staging.yaml`; it targets the staging branch and has auto-deploy disabled.
 - Configure the Vercel Preview environment for `meta-webhook-staging` with `VITE_CARPING_ENV` set to `staging` and `VITE_API_BASE_URL` set to the actual Render staging API origin. Do not substitute the production API origin. The repository intentionally does not guess the Render hostname.
 - Configure Render with `CARPING_ENV`, staging `APP_URL` and `CORS_ALLOWED_ORIGINS`, a staging-project `FIREBASE_SERVICE_ACCOUNT_KEY`, and a staging-only `CARPING_PIN_PEPPER`. Configure Meta webhook secrets only if the callback is being tested.
-- Use Node `>=24.12.0 <25` for local development, CI, Render build/runtime and Vercel frontend builds. The locked Firebase client packages and rules-test package declare Node `>=24.12.0`; Firebase Admin 14.5.1 itself declares Node `>=22`. The build and focused subscription tests were validated under Node 24.22.3. Confirm the deployed Render and Vercel runtimes after any future deployment; this change does not deploy or change hosted settings.
-- Local emulator settings live in `firebase.emulator.json`; Firebase deployment mappings live in `firebase.json`. These files serve different purposes.
-- Before any staging Firestore rollout, review the local rules and all nine index definitions, then explicitly target the staging project and its default database mapping with `firebase deploy --only firestore:rules,firestore:indexes --project carping-staging`. Never rely on an implicit Firebase project selection.
+- Use Node `>=24.12.0 <25` for local development, CI, the Hostinger GitHub Actions build, Render build/runtime and Vercel frontend builds. The locked Firebase client packages and rules-test package declare Node `>=24.12.0`; Firebase Admin 14.5.1 itself declares Node `>=22`. The build and focused subscription tests were validated under Node 24.22.3. Confirm the deployed Render and Vercel runtimes after any future deployment; this change does not deploy or change hosted settings.
+- `firebase.json` maps production to its named database; `firebase.staging.json` maps staging to `(default)`; `firebase.emulator.json` contains loopback emulator settings. Use the config matching the explicit Firebase project and environment.
+- Before any staging Firestore rollout, review the local rules and all twelve index definitions, then explicitly target the staging project and its default database mapping with `firebase deploy --config firebase.staging.json --only firestore:rules,firestore:indexes --project carping-staging`. Never rely on an implicit Firebase project selection.
 
 ### Staging rollback
 
 1. **Frontend:** In the staging Vercel project, restore the previous healthy staging deployment. Restore its Preview environment settings, including the staging selector and the previously confirmed staging API origin. Do not promote or roll back through the production Vercel project.
 2. **API:** In the Render staging service's deployment history, restore the previous healthy staging deployment. Confirm the staging `CARPING_ENV`, `APP_URL`, `CORS_ALLOWED_ORIGINS`, service account, and PIN pepper remain the intended staging settings.
-3. **Firestore rules and indexes:** Restore only a previously reviewed rules/index configuration and explicitly target project `carping-staging`, for example with `firebase deploy --only firestore:rules,firestore:indexes --project carping-staging`. The repository does not verify that historical rules/index snapshots exist. Index creation or removal can take time and must be checked separately.
+3. **Firestore rules and indexes:** Restore only a previously reviewed rules/index configuration and explicitly target project `carping-staging`, for example with `firebase deploy --config firebase.staging.json --only firestore:rules,firestore:indexes --project carping-staging`. The repository does not verify that historical rules/index snapshots exist. Index creation or removal can take time and must be checked separately.
 4. **Staging data:** No staging backup or export is confirmed by this repository. Application rollback does not restore Firestore data. Establish the staging data recovery method before tests that create or alter persistent records; do not assume a rollback can undo those writes.
 
 This procedure is for staging only. Existing production rollback instructions above remain unchanged.

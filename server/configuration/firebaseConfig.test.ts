@@ -7,6 +7,7 @@ const envKeys = [
   'FIREBASE_SERVICE_ACCOUNT_KEY',
   'FIRESTORE_EMULATOR_HOST',
   'FIREBASE_AUTH_EMULATOR_HOST',
+  'FIREBASE_EMULATOR_PROJECT_ID',
 ] as const;
 const originalEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
 const originalFetch = globalThis.fetch;
@@ -29,11 +30,28 @@ after(() => {
   }
 });
 
-const { checkSingleDatabaseHealth } = await import('./firebaseConfig.ts');
+const {
+  checkSingleDatabaseHealth,
+  isProductionFirebaseRuntime,
+  resolveFirebaseEmulatorProjectId,
+} = await import('./firebaseConfig.ts');
 
 test('public Firebase health failure does not expose provider error details', async () => {
   const health = await checkSingleDatabaseHealth();
   assert.equal(health.firestoreConnected, false);
   assert.equal(health.firestoreError, 'Firestore connectivity check failed.');
   assert.equal(JSON.stringify(health).includes('must-not-be-returned'), false);
+});
+
+test('local Firebase emulator project IDs must be explicit demo project IDs', () => {
+  assert.equal(resolveFirebaseEmulatorProjectId('demo-carping-phase4'), 'demo-carping-phase4');
+  for (const projectId of [undefined, '', 'carping-staging', 'carping-production', 'demo-INVALID']) {
+    assert.throws(() => resolveFirebaseEmulatorProjectId(projectId), /demo-\* project ID/);
+  }
+});
+
+test('production CarPing environment blocks local Firebase emulator mode', () => {
+  assert.equal(isProductionFirebaseRuntime('production', 'staging'), true);
+  assert.equal(isProductionFirebaseRuntime('development', 'production'), true);
+  assert.equal(isProductionFirebaseRuntime('development', 'staging'), false);
 });

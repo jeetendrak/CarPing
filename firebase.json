@@ -1,9 +1,22 @@
 {
   "firestore": [
     {
-      "database": "(default)",
+      "database": "ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b",
       "rules": "firestore.rules",
       "indexes": "firestore.indexes.json"
     }
-  ]
+  ],
+  "emulators": {
+    "auth": {
+      "host": "127.0.0.1",
+      "port": 9099
+    },
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8080
+    },
+    "ui": {
+      "enabled": false
+    }
+  }
 }

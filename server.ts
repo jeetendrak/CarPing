@@ -13,6 +13,7 @@ import { startConfiguredVisitorPushWorker } from './server/services/visitorPushW
 async function startServer() {
   const app = express();
   const isProd = process.env.NODE_ENV === 'production';
+  const host = isProd ? '0.0.0.0' : '127.0.0.1';
   const PORT = Number(process.env.PORT) || 3000;
   const allowedOrigins = buildAllowedOrigins(process.env);
 
@@ -22,6 +23,15 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (isProd && req.secure) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+    next();
+  });
 
   // Strict CORS registered BEFORE API routes
   app.use(createCorsMiddleware(allowedOrigins));
@@ -99,9 +109,9 @@ async function startServer() {
     res.status(status).json({ error: message });
   });
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, host, () => {
     console.log(
-      `CarPing server listening on http://0.0.0.0:${PORT} (mode: ${isProd ? 'production' : 'development'})`
+      `CarPing server listening on http://${host}:${PORT} (mode: ${isProd ? 'production' : 'development'})`
     );
   });
 

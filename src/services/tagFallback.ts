@@ -22,6 +22,8 @@ import type {
 } from '../types/index.ts';
 
 import { isJsonResponse } from './apiClient.ts';
+import { normalizeContactNumber, prepareContactNumberUpdate } from './contactNumber.ts';
+import { defaultNotificationPreferences } from './notificationPreferences.ts';
 export { isJsonResponse };
 
 export const BOOTSTRAPPED_SUPERADMIN_EMAIL = 'jeetendrakulkarni1@gmail.com';
@@ -359,6 +361,7 @@ export async function updateUserDirect(
     fullName?: string;
     email?: string;
     phone?: string;
+    whatsappNumber?: string;
     role?: 'user' | 'admin' | 'superadmin';
     accountStatus?: 'active' | 'suspended';
     preferredLanguage?: LanguageCode;
@@ -377,26 +380,38 @@ export async function updateUserDirect(
   batch.update(doc(db, 'users', targetUserId), userUpdates);
 
   const privSnap = await getDoc(doc(db, 'privateProfiles', targetUserId));
+  const normalizedPhone = updates.phone !== undefined ? normalizeContactNumber(updates.phone) : undefined;
+  const normalizedWhatsApp = updates.whatsappNumber !== undefined
+    ? normalizeContactNumber(updates.whatsappNumber)
+    : undefined;
+  if (normalizedPhone === null || normalizedWhatsApp === null) {
+    throw new Error('Enter a valid Indian or international phone number.');
+  }
   if (privSnap.exists()) {
+    const current = privSnap.data();
+    const contactUpdates = prepareContactNumberUpdate({
+      previousPhone: current.phone,
+      previousWhatsAppNumber: current.whatsappNumber,
+      ...(normalizedPhone !== undefined ? { phone: normalizedPhone } : {}),
+      ...(normalizedWhatsApp !== undefined ? { whatsappNumber: normalizedWhatsApp } : {}),
+    });
+    if (!contactUpdates) throw new Error('Enter a valid Indian or international phone number.');
     const privUpdates: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
+      ...contactUpdates,
     };
     if (updates.email !== undefined) privUpdates.email = updates.email;
-    if (updates.phone !== undefined) privUpdates.phone = updates.phone;
     batch.update(doc(db, 'privateProfiles', targetUserId), privUpdates);
   } else if (updates.email) {
     batch.set(doc(db, 'privateProfiles', targetUserId), {
       userId: targetUserId,
       email: updates.email,
-      phone: updates.phone || '',
+      phone: normalizedPhone || '',
       alternatePhone: '',
-      whatsappNumber: updates.phone || '',
-      preferences: {
-        inAppAlerts: true,
-        emailAlerts: true,
-        smsAlerts: false,
-        whatsappAlerts: false,
-      },
+      whatsappNumber: normalizedWhatsApp || '',
+      phoneVerificationStatus: 'unverified',
+      whatsappVerificationStatus: 'unverified',
+      preferences: defaultNotificationPreferences(),
       privacySettings: {
         allowAnonymousMessages: true,
         allowMaskedCalls: false,

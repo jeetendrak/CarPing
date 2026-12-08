@@ -18,6 +18,13 @@ export class MessageValidationError extends Error {
 const ALLOWED_FIELDS = new Set(['message', 'idempotencyKey']);
 const IDEMPOTENCY_KEY_PATTERN = /^[a-fA-F0-9]{32,128}$/;
 
+export function normalizeIdempotencyKey(value: unknown): string {
+  if (typeof value !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(value)) {
+    throw new MessageValidationError('INVALID_IDEMPOTENCY_KEY');
+  }
+  return value.toLowerCase();
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
@@ -48,9 +55,5 @@ export function validateCreateMessageInput(input: unknown): CreateMessageInput {
 
   const rawKey = input.idempotencyKey;
   if (rawKey === undefined) return { text };
-  if (typeof rawKey !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(rawKey)) {
-    throw new MessageValidationError('INVALID_IDEMPOTENCY_KEY');
-  }
-
-  return { text, idempotencyKey: rawKey.toLowerCase() };
+  return { text, idempotencyKey: normalizeIdempotencyKey(rawKey) };
 }

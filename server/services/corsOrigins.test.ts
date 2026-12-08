@@ -109,8 +109,67 @@ test('production keeps its existing frontend origin and explicit HTTPS additions
   })], ['https://carping.learncraft.in', 'https://extra.example.test']);
 });
 
+test('production CarPing environment cannot inherit development loopback origins', () => {
+  const allowed = buildAllowedOrigins({
+    NODE_ENV: 'development',
+    CARPING_ENV: 'production',
+  });
+  assert.equal(allowed.has('https://carping.learncraft.in'), true);
+  assert.equal(allowed.has('http://127.0.0.1:3000'), false);
+  assert.equal(allowed.has('http://localhost:5173'), false);
+});
+
 test('local development retains its localhost origins', () => {
   const allowed = buildAllowedOrigins({ NODE_ENV: 'development' });
   assert.equal(allowed.has('http://localhost:5173'), true);
   assert.equal(allowed.has('http://127.0.0.1:3000'), true);
+  assert.equal(allowed.has('https://carping.learncraft.in'), false);
+  assert.equal(allowed.has('https://unrelated.example.test'), false);
+});
+
+test('local development accepts only explicitly configured loopback origins', () => {
+  const allowed = buildAllowedOrigins({
+    NODE_ENV: 'development',
+    CARPING_ENV: 'development',
+    APP_URL: 'http://127.0.0.1:3000',
+    CORS_ALLOWED_ORIGINS: 'http://127.0.0.1:3000,http://localhost:5173',
+  });
+  assert.equal(allowed.has('http://127.0.0.1:3000'), true);
+  assert.equal(allowed.has('http://localhost:5173'), true);
+});
+
+test('local development rejects production and arbitrary external origins', () => {
+  assert.throws(() => buildAllowedOrigins({
+    NODE_ENV: 'development',
+    CARPING_ENV: 'development',
+    CORS_ALLOWED_ORIGINS: 'https://carping.learncraft.in',
+  }), /only loopback browser origins/);
+  assert.throws(() => buildAllowedOrigins({
+    NODE_ENV: 'development',
+    CARPING_ENV: 'development',
+    CORS_ALLOWED_ORIGINS: 'https://unrelated.example.test',
+  }), /only loopback browser origins/);
+  assert.throws(() => buildAllowedOrigins({
+    NODE_ENV: 'development',
+    CARPING_ENV: 'development',
+    APP_URL: 'https://frontend.example.test',
+  }), /only loopback browser origins/);
+  assert.throws(() => buildAllowedOrigins({
+    NODE_ENV: 'development',
+    CORS_ALLOWED_ORIGINS: '*',
+  }), /explicit origins/);
+});
+
+test('local staging may explicitly allow loopback browser origins only outside production', () => {
+  const localStaging = {
+    NODE_ENV: 'development',
+    CARPING_ENV: 'staging',
+    APP_URL: CANONICAL_STAGING_ORIGIN,
+    CORS_ALLOWED_ORIGINS: `${CANONICAL_STAGING_ORIGIN},http://127.0.0.1:3000`,
+  };
+  assert.equal(buildAllowedOrigins(localStaging).has('http://127.0.0.1:3000'), true);
+  assert.throws(() => buildAllowedOrigins({
+    ...localStaging,
+    NODE_ENV: 'production',
+  }), /HTTPS origins/);
 });

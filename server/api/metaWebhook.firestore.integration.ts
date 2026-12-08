@@ -75,7 +75,7 @@ function callback(providerId: string, status: string, timestamp = '1764590400') 
 async function seedNotification(id: string, providerId: string, options: { provider?: string; executionMode?: string; storedId?: string } = {}) {
   await db.doc(`notifications/${id}`).set({
     provider: options.provider || 'meta',
-    executionMode: options.executionMode || 'provider',
+    executionMode: options.executionMode || 'sandbox',
     providerMessageId: options.storedId ?? providerId,
     status: 'accepted',
   });

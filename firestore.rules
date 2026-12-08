@@ -92,12 +92,14 @@ service cloud.firestore {
 
     function isValidPrivateProfile(d) {
       return d.keys().hasAll(['userId', 'email', 'preferences', 'privacySettings', 'updatedAt']) &&
-        d.keys().hasOnly(['userId', 'email', 'phone', 'alternatePhone', 'whatsappNumber', 'preferences', 'privacySettings', 'updatedAt']) &&
+        d.keys().hasOnly(['userId', 'email', 'phone', 'alternatePhone', 'whatsappNumber', 'phoneVerificationStatus', 'whatsappVerificationStatus', 'preferences', 'privacySettings', 'updatedAt']) &&
         isValidId(d.userId) &&
         d.email is string && d.email.size() >= 3 && d.email.size() <= 200 &&
         (!('phone' in d) || (d.phone is string && d.phone.size() <= 30)) &&
         (!('alternatePhone' in d) || (d.alternatePhone is string && d.alternatePhone.size() <= 30)) &&
         (!('whatsappNumber' in d) || (d.whatsappNumber is string && d.whatsappNumber.size() <= 30)) &&
+        (!('phoneVerificationStatus' in d) || d.phoneVerificationStatus in ['unverified', 'verified']) &&
+        (!('whatsappVerificationStatus' in d) || d.whatsappVerificationStatus in ['unverified', 'verified']) &&
         d.preferences is map &&
         d.privacySettings is map &&
         d.updatedAt is timestamp;
@@ -610,7 +612,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() || (
             isOwner(userId) &&
-            incoming().userId == request.auth.uid
+            incoming().userId == request.auth.uid &&
+            (!('phoneVerificationStatus' in incoming()) || incoming().phoneVerificationStatus == 'unverified') &&
+            (!('whatsappVerificationStatus' in incoming()) || incoming().whatsappVerificationStatus == 'unverified')
           )
         );
       allow update: if isValidId(userId) && isSignedIn() && isValidPrivateProfile(incoming()) && (
@@ -618,7 +622,9 @@ service cloud.firestore {
           isOwner(userId) &&
           incoming().userId == existing().userId &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'alternatePhone', 'whatsappNumber', 'preferences', 'privacySettings', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'alternatePhone', 'whatsappNumber', 'phoneVerificationStatus', 'whatsappVerificationStatus', 'preferences', 'privacySettings', 'updatedAt']) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['phoneVerificationStatus']) || incoming().phoneVerificationStatus == 'unverified') &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['whatsappVerificationStatus']) || incoming().whatsappVerificationStatus == 'unverified')
         )
       );
       allow delete: if isValidId(userId) && isAdmin();

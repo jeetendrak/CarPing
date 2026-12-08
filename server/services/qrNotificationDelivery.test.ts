@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sendQrNotificationsBestEffort } from './qrNotificationDelivery.ts';
+import {
+  sendQrNotificationsBestEffort,
+  sendQrNotificationsForNewAlert,
+} from './qrNotificationDelivery.ts';
 import type { ProviderResult } from '../providers/notificationProviders.ts';
 
 function result(channel: ProviderResult['channel'], detail = 'provider detail with private host'): ProviderResult {
@@ -40,4 +43,41 @@ test('QR provider errors do not reject the committed-alert response flow', async
   assert.equal(publicResults.email.status, 'failed');
   assert.equal(publicResults.whatsapp.status, 'delivered');
   assert.equal(publicResults.sms.status, 'delivered');
+});
+
+test('disabled channels are skipped without invoking providers and missing recipients stay unavailable', async () => {
+  const attempts: string[] = [];
+  const statuses = await sendQrNotificationsBestEffort({
+    email: async () => { attempts.push('email'); return result('email'); },
+    whatsapp: async () => { attempts.push('whatsapp'); return result('whatsapp'); },
+    sms: async () => { attempts.push('sms'); return result('sms'); },
+  }, () => undefined, {
+    email: { enabled: false, recipientAvailable: true, configured: true },
+    whatsapp: { enabled: true, recipientAvailable: false, configured: true },
+    sms: { enabled: true, recipientAvailable: true, configured: true },
+  });
+
+  assert.deepEqual(attempts, ['sms']);
+  assert.equal(statuses.email.status, 'skipped');
+  assert.match(statuses.email.detail, /disabled/i);
+  assert.equal(statuses.whatsapp.status, 'unavailable');
+  assert.equal(statuses.sms.status, 'delivered');
+});
+
+test('a replayed initial alert does not dispatch any provider notification again', async () => {
+  const attempts: string[] = [];
+  const senders = {
+    email: async () => { attempts.push('email'); return result('email'); },
+    whatsapp: async () => { attempts.push('whatsapp'); return result('whatsapp'); },
+    sms: async () => { attempts.push('sms'); return result('sms'); },
+  };
+  const replayStatuses = await sendQrNotificationsForNewAlert(false, senders);
+  assert.deepEqual(attempts, []);
+  assert.deepEqual(Object.values(replayStatuses).map((item) => item.status), [
+    'skipped', 'skipped', 'skipped',
+  ]);
+  assert.ok(Object.values(replayStatuses).every((item) => /already processed/.test(item.detail)));
+
+  await sendQrNotificationsForNewAlert(true, senders);
+  assert.deepEqual(attempts.sort(), ['email', 'sms', 'whatsapp']);
 });

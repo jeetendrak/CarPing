@@ -20,6 +20,12 @@ import {
 } from '../services/firebase.ts';
 import { apiFetch, isJsonResponse, parseJsonResponse } from '../services/apiClient.ts';
 import { BOOTSTRAPPED_SUPERADMIN_EMAIL } from '../services/tagFallback.ts';
+import { normalizeContactNumber } from '../services/contactNumber.ts';
+import { defaultNotificationPreferences } from '../services/notificationPreferences.ts';
+import {
+  getAuthTokenForCurrentClaims,
+  reloadAndRefreshAuthToken,
+} from '../services/authToken.ts';
 import type { CarPingUser, LanguageCode, PrivateProfile } from '../types/index.ts';
 
 interface AuthContextValue {
@@ -59,9 +65,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // while the registration flow creates the intended owner profile.
   const isRegisteringRef = useRef(false);
 
-  const loadUserRecords = async (fbUser: FirebaseUser) => {
+  const loadUserRecords = async (fbUser: FirebaseUser, refreshedIdToken?: string) => {
     try {
-      const idToken = await fbUser.getIdToken();
+      const idToken = refreshedIdToken ?? await getAuthTokenForCurrentClaims(fbUser);
       const isBootstrapped =
         fbUser.emailVerified &&
         (fbUser.email || '').toLowerCase() === BOOTSTRAPPED_SUPERADMIN_EMAIL;
@@ -180,12 +186,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           phone: '',
           alternatePhone: '',
           whatsappNumber: '',
-          preferences: {
-            inAppAlerts: true,
-            emailAlerts: true,
-            smsAlerts: false,
-            whatsappAlerts: false,
-          },
+          phoneVerificationStatus: 'unverified',
+          whatsappVerificationStatus: 'unverified',
+          preferences: defaultNotificationPreferences(),
           privacySettings: {
             allowAnonymousMessages: true,
             allowMaskedCalls: false,
@@ -252,6 +255,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string;
     preferredLanguage: LanguageCode;
   }) => {
+    const normalizedPhone = normalizeContactNumber(params.phone);
+    if (normalizedPhone === null) throw new Error('Enter a valid Indian or international phone number.');
     isRegisteringRef.current = true;
     setLoading(true);
 
@@ -285,15 +290,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setDoc(doc(db, 'privateProfiles', cred.user.uid), {
         userId: cred.user.uid,
         email: params.email,
-        phone: params.phone,
+        phone: normalizedPhone,
         alternatePhone: '',
-        whatsappNumber: params.phone,
-        preferences: {
-          inAppAlerts: true,
-          emailAlerts: true,
-          smsAlerts: false,
-          whatsappAlerts: false,
-        },
+        whatsappNumber: '',
+        phoneVerificationStatus: 'unverified',
+        whatsappVerificationStatus: 'unverified',
+        preferences: defaultNotificationPreferences(),
         privacySettings: {
           allowAnonymousMessages: true,
           allowMaskedCalls: false,
@@ -334,9 +336,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUserSession = async () => {
     if (auth.currentUser) {
-      await auth.currentUser.reload();
-      setFirebaseUser(auth.currentUser);
-      await loadUserRecords(auth.currentUser);
+      const currentUser = auth.currentUser;
+      const idToken = await reloadAndRefreshAuthToken(currentUser);
+      setFirebaseUser(currentUser);
+      await loadUserRecords(currentUser, idToken);
     }
   };
 

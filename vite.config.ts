@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 export default defineConfig(({ mode }) => {
   return {
     define: {
+      __CARPING_FIREBASE_EMULATOR_PROJECT_ID__: JSON.stringify(
+        process.env.FIREBASE_EMULATOR_PROJECT_ID || ''
+      ),
       __CARPING_DEFAULT_API_ORIGIN__: JSON.stringify(
         mode === 'staging' ? '' : 'https://api.carping.learncraft.in'
       ),

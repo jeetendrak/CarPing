@@ -38,6 +38,8 @@ export interface PrivateProfile {
   phone?: string;
   alternatePhone?: string;
   whatsappNumber?: string;
+  phoneVerificationStatus?: 'unverified' | 'verified';
+  whatsappVerificationStatus?: 'unverified' | 'verified';
   preferences: {
     inAppAlerts: boolean;
     emailAlerts: boolean;
@@ -151,6 +153,8 @@ export type CanonicalMessage = {
   channel: MessageChannel;
   /** Firestore server timestamp. Kept unknown to match existing shared timestamp conventions. */
   createdAt: unknown;
+  /** Per-conversation monotonic ordering key used by server-side notification deltas. */
+  sequence?: number;
   schemaVersion: 1;
 } & (
   | { senderType: 'visitor'; senderId?: never }

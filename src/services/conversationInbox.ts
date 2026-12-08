@@ -4,6 +4,31 @@ export interface ConversationInboxItem {
   alertId?: string;
   vehicleLabel?: string;
   issueCategory?: string;
+  lastMessage?: {
+    messageId: string;
+    senderType: 'visitor' | 'owner';
+    text: string;
+  };
+}
+
+export interface OwnerVisitorMessageEvent {
+  messageId: string;
+  conversationId: string;
+  senderType: 'visitor';
+  text: string;
+  alertId?: string;
+  vehicleLabel?: string;
+  issueCategory?: string;
+}
+
+export interface OwnerConversationSnapshot {
+  conversations: ConversationInboxItem[];
+  messageDelta: {
+    messages: OwnerVisitorMessageEvent[];
+    cursor: string;
+    hasMore: boolean;
+    reset: boolean;
+  };
 }
 
 export interface ConversationInboxUser {
@@ -38,25 +63,39 @@ export function selectInboxConversation(params: {
   return { selected: previous || conversations[0] || null, targetMissing: false };
 }
 
-export async function fetchOwnerConversations(
+export async function fetchOwnerConversationSnapshot(
   user: ConversationInboxUser,
   dependencies: {
     request: (path: string, init: RequestInit) => Promise<Response>;
     isJsonResponse: (response: Response) => boolean;
     parseJsonResponse: <T>(response: Response) => Promise<T>;
   },
-): Promise<ConversationInboxItem[]> {
+  signal?: AbortSignal,
+  cursor?: string,
+): Promise<OwnerConversationSnapshot> {
   const idToken = await user.getIdToken();
-  const response = await dependencies.request('/api/conversations', {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Request aborted.', 'AbortError');
+  const query = cursor ? `?messageCursor=${encodeURIComponent(cursor)}` : '';
+  const response = await dependencies.request(`/api/conversations${query}`, {
     headers: { Authorization: `Bearer ${idToken}` },
+    signal,
   });
   if (!dependencies.isJsonResponse(response)) {
     throw new Error('Conversation service unavailable.');
   }
   const data = await dependencies.parseJsonResponse<{
     conversations?: ConversationInboxItem[];
+    messageDelta?: OwnerConversationSnapshot['messageDelta'];
     error?: string;
   }>(response);
   if (!response.ok) throw new Error(data.error || 'Unable to load conversations.');
-  return Array.isArray(data.conversations) ? data.conversations : [];
+  if (!Array.isArray(data.conversations) || !data.messageDelta ||
+    !Array.isArray(data.messageDelta.messages) || typeof data.messageDelta.cursor !== 'string' ||
+    typeof data.messageDelta.hasMore !== 'boolean' || typeof data.messageDelta.reset !== 'boolean' ||
+    data.messageDelta.messages.some((message) =>
+      !message || message.senderType !== 'visitor' || typeof message.messageId !== 'string' ||
+      typeof message.conversationId !== 'string' || typeof message.text !== 'string')) {
+    throw new Error('Conversation service returned an invalid response.');
+  }
+  return { conversations: data.conversations, messageDelta: data.messageDelta };
 }

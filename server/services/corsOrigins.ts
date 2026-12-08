@@ -49,15 +49,29 @@ function configuredOrigins(environment: CorsEnvironment, requireHttps: boolean):
 
 export function buildAllowedOrigins(environment: CorsEnvironment = process.env): Set<string> {
   const carpingEnvironment = environment.CARPING_ENV;
-  if (carpingEnvironment && !['production', 'staging'].includes(carpingEnvironment)) {
-    throw new Error('CARPING_ENV must be production or staging when set.');
+  if (carpingEnvironment && !['development', 'production', 'staging'].includes(carpingEnvironment)) {
+    throw new Error('CARPING_ENV must be development, production or staging when set.');
   }
 
   if (carpingEnvironment === 'staging') {
     const appUrl = environment.APP_URL
       ? parseOrigin(environment.APP_URL, 'APP_URL', true)
       : '';
-    const allowed = configuredOrigins(environment, true);
+    const rawConfiguredOrigins = (environment.CORS_ALLOWED_ORIGINS || '').trim();
+    const allowed = new Set<string>();
+    if (rawConfiguredOrigins) {
+      for (const origin of rawConfiguredOrigins.split(',')) {
+        const candidate = origin.trim();
+        if (
+          environment.NODE_ENV !== 'production' &&
+          LOCAL_DEVELOPMENT_ORIGINS.includes(candidate)
+        ) {
+          allowed.add(candidate);
+        } else {
+          allowed.add(parseOrigin(candidate, 'CORS_ALLOWED_ORIGINS', true));
+        }
+      }
+    }
     if (!appUrl || allowed.size === 0 || !allowed.has(appUrl)) {
       throw new Error('Staging requires APP_URL and CORS_ALLOWED_ORIGINS to include the staging frontend origin.');
     }
@@ -67,15 +81,26 @@ export function buildAllowedOrigins(environment: CorsEnvironment = process.env):
     return allowed;
   }
 
-  if (environment.NODE_ENV === 'production') {
+  if (carpingEnvironment === 'production' || environment.NODE_ENV === 'production') {
     const allowed = new Set(PRODUCTION_ORIGINS);
     for (const origin of configuredOrigins(environment, true)) allowed.add(origin);
     return allowed;
   }
 
-  const allowed = new Set([PRODUCTION_FRONTEND_ORIGIN, ...LOCAL_DEVELOPMENT_ORIGINS]);
-  for (const origin of configuredOrigins(environment, false)) allowed.add(origin);
-  if (environment.APP_URL) allowed.add(parseOrigin(environment.APP_URL, 'APP_URL', false));
+  const allowed = new Set(LOCAL_DEVELOPMENT_ORIGINS);
+  for (const origin of configuredOrigins(environment, false)) {
+    if (!LOCAL_DEVELOPMENT_ORIGINS.includes(origin)) {
+      throw new Error('Development CORS accepts only loopback browser origins.');
+    }
+    allowed.add(origin);
+  }
+  if (environment.APP_URL) {
+    const appUrl = parseOrigin(environment.APP_URL, 'APP_URL', false);
+    if (!LOCAL_DEVELOPMENT_ORIGINS.includes(appUrl)) {
+      throw new Error('Development CORS accepts only loopback browser origins.');
+    }
+    allowed.add(appUrl);
+  }
   return allowed;
 }
 

@@ -37,7 +37,7 @@ function createFakeDb(options: {
   let startAfterValues: unknown[] | undefined;
   let requestedLimit = 0;
   let transactionCalls = 0;
-  let queryCursor: { createdAt: Timestamp; documentId: string } | undefined;
+  let queryCursor: { createdAt: Timestamp; documentId: string; direction: 'asc' | 'desc' } | undefined;
 
   const db = {
     doc(path: string) {
@@ -45,7 +45,7 @@ function createFakeDb(options: {
     },
     collection(path: string) {
       const localOrderings: Array<[string, string | undefined]> = [];
-      let whereFilter: { field: string; value: unknown } | undefined;
+      let whereFilter: { field: string; operator: '==' | '>'; value: unknown } | undefined;
       const query = {
         orderBy(field: unknown, direction?: 'asc' | 'desc') {
           const normalizedField = typeof field === 'string' ? field : 'documentId';
@@ -53,15 +53,18 @@ function createFakeDb(options: {
           localOrderings.push([normalizedField, direction]);
           return query;
         },
-        where(field: string, operator: '==', value: unknown) {
-          assert.equal(operator, '==');
-          whereFilter = { field, value };
+        where(field: string, operator: '==' | '>', value: unknown) {
+          whereFilter = { field, operator, value };
           return query;
         },
         startAfter(...values: unknown[]) {
           startAfterValues = values;
           queryCursor = values.length === 2
-            ? { createdAt: values[0] as Timestamp, documentId: String(values[1]) }
+            ? {
+              createdAt: values[0] as Timestamp,
+              documentId: String(values[1]),
+              direction: localOrderings[0]?.[1] === 'asc' ? 'asc' : 'desc',
+            }
             : undefined;
           return query;
         },
@@ -75,7 +78,10 @@ function createFakeDb(options: {
           const filtered = queryDocs.filter((document) => {
             if (!whereFilter) return true;
             const data = document.data() as Record<string, unknown>;
-            return data[whereFilter!.field] === whereFilter!.value;
+            const actual = data[whereFilter!.field];
+            return whereFilter!.operator === '=='
+              ? actual === whereFilter!.value
+              : typeof actual === 'number' && typeof whereFilter!.value === 'number' && actual > whereFilter!.value;
           });
           const ordered = [...filtered].sort((left, right) => {
             const leftData = left.data() as Record<string, unknown>;
@@ -83,10 +89,15 @@ function createFakeDb(options: {
             for (const [field, direction] of localOrderings) {
               const sign = direction === 'desc' ? -1 : 1;
               if (field === 'documentId') return sign * left.id.localeCompare(right.id);
-              const leftValue = leftData[field] as Timestamp;
-              const rightValue = rightData[field] as Timestamp;
-              const byTime = leftValue.seconds - rightValue.seconds ||
-                leftValue.nanoseconds - rightValue.nanoseconds;
+              const leftValue = leftData[field];
+              const rightValue = rightData[field];
+              if (typeof leftValue === 'number' && typeof rightValue === 'number' && leftValue !== rightValue) {
+                return sign * (leftValue - rightValue);
+              }
+              const leftTime = leftValue as Timestamp;
+              const rightTime = rightValue as Timestamp;
+              const byTime = leftTime.seconds - rightTime.seconds ||
+                leftTime.nanoseconds - rightTime.nanoseconds;
               if (byTime) return sign * byTime;
             }
             return left.id.localeCompare(right.id);
@@ -97,13 +108,14 @@ function createFakeDb(options: {
               const createdAt = data.createdAt as Timestamp;
               const byTime = createdAt.seconds - queryCursor!.createdAt.seconds ||
                 createdAt.nanoseconds - queryCursor!.createdAt.nanoseconds;
-              return byTime < 0 || (byTime === 0 && document.id.localeCompare(queryCursor!.documentId) < 0);
+              const comparison = byTime || document.id.localeCompare(queryCursor!.documentId);
+              return queryCursor!.direction === 'desc' ? comparison < 0 : comparison > 0;
             })
             : ordered;
           return { docs: afterCursor.slice(0, requestedLimit) };
         },
       };
-      assert.match(path, /^(?:conversations(?:\/[A-Za-z0-9_-]+\/messages)?|publicConversations\/[a-f0-9]{64}(?:\/messages)?|privateMessageIdempotency\/idem_[a-f0-9]{64}|privatePushOutbox\/push_[a-f0-9]{64})$/);
+      assert.match(path, /^(?:conversations(?:\/[A-Za-z0-9_-]+\/messages)?|publicConversations\/[a-f0-9]{64}(?:\/messages)?|privateMessageIdempotency\/idem_[a-f0-9]{64}|privatePushOutbox\/push_[a-f0-9]{64}|privateOwnerNotificationFeeds\/[A-Za-z0-9_-]+\/events)$/);
       return query;
     },
     async runTransaction<T>(callback: (transaction: unknown) => Promise<T>): Promise<T> {
@@ -219,6 +231,106 @@ test('accepts valid document IDs, token hashes, idempotency IDs and matching mes
   ]);
 });
 
+test('creates a private owner notification event and increments its counter atomically', async () => {
+  const fake = createFakeDb();
+  const repo = repository(fake);
+  await repo.runMessageTransaction(async (tx) => {
+    const current = await tx.getOwnerNotificationCounter('owner_01');
+    assert.equal(current, 0);
+    tx.createOwnerNotificationEvent('owner_01', {
+      messageId: 'msg_test_01',
+      conversationId: 'conv_test_01',
+      sequence: 1,
+      text: 'Please move the car.',
+      alertId: 'alert_01',
+      vehicleLabel: 'Blue car',
+      issueCategory: 'Driveway blocked',
+    });
+  });
+
+  assert.deepEqual(fake.readPaths, ['privateOwnerNotificationFeeds/owner_01']);
+  assert.deepEqual(fake.writePaths, [
+    'privateOwnerNotificationFeeds/owner_01',
+    'privateOwnerNotificationFeeds/owner_01/events/msg_test_01',
+  ]);
+  assert.equal(fake.documents.get('privateOwnerNotificationFeeds/owner_01')?.sequence, 1);
+  assert.deepEqual(fake.documents.get('privateOwnerNotificationFeeds/owner_01/events/msg_test_01'), {
+    messageId: 'msg_test_01',
+    conversationId: 'conv_test_01',
+    sequence: 1,
+    text: 'Please move the car.',
+    alertId: 'alert_01',
+    vehicleLabel: 'Blue car',
+    issueCategory: 'Driveway blocked',
+  });
+});
+
+test('increments an existing owner notification counter and rejects an event without a prior counter read', async () => {
+  const path = 'privateOwnerNotificationFeeds/owner_01';
+  const fake = createFakeDb({ documents: new Map([[path, { sequence: 4 }]]) });
+  await repository(fake).runMessageTransaction(async (tx) => {
+    assert.equal(await tx.getOwnerNotificationCounter('owner_01'), 4);
+    tx.createOwnerNotificationEvent('owner_01', {
+      messageId: 'msg_test_02',
+      conversationId: 'conv_test_01',
+      sequence: 5,
+      text: 'Another visitor message',
+    });
+  });
+  assert.equal(fake.documents.get(path)?.sequence, 5);
+  assert.equal(fake.documents.get(`${path}/events/msg_test_02`)?.sequence, 5);
+
+  await assert.rejects(
+    repository(createFakeDb()).runMessageTransaction(async (tx) => {
+      tx.createOwnerNotificationEvent('owner_01', {
+        messageId: 'msg_test_03',
+        conversationId: 'conv_test_01',
+        sequence: 1,
+        text: 'Missing counter read',
+      });
+    }),
+    assertRepositoryCode('INVALID_ARGUMENT'),
+  );
+});
+
+test('owner notification feed reads ordered events after a sequence with a hasMore indicator', async () => {
+  const feedPath = 'privateOwnerNotificationFeeds/owner_01/events';
+  const docs = [1, 2, 3].map((sequence) => ({
+    id: `msg_${sequence}`,
+    data: () => ({
+      messageId: `msg_${sequence}`,
+      conversationId: `conv_${sequence}`,
+      sequence,
+      text: `Visitor message ${sequence}`,
+    }),
+  }));
+  const fake = createFakeDb({ queryDocumentsByPath: { [feedPath]: docs } });
+  const repo = repository(fake);
+
+  const page = await repo.getOwnerNotificationEvents({
+    ownerUid: 'owner_01',
+    afterSequence: 1,
+    limit: 1,
+  });
+  assert.deepEqual(page.events.map((event) => event.sequence), [2]);
+  assert.equal(page.hasMore, true);
+  assert.deepEqual(fake.orderings, [['sequence', 'asc']]);
+  assert.equal(fake.requestedLimit, 2);
+});
+
+test('owner notification sequence lookup returns zero for a missing feed and stored sequence otherwise', async () => {
+  const missing = repository(createFakeDb());
+  assert.equal(await missing.getOwnerNotificationSequence('owner_01'), 0);
+
+  const existing = repository(createFakeDb({
+    documents: new Map([[
+      'privateOwnerNotificationFeeds/owner_01',
+      { sequence: 17 },
+    ]]),
+  }));
+  assert.equal(await existing.getOwnerNotificationSequence('owner_01'), 17);
+});
+
 test('repository environment must be explicit and locally isolated', () => {
   assert.throws(() => assertSafeRepositoryEnvironment({ NODE_ENV: 'development' }),
     (error: unknown) => error instanceof TransactionUnavailableError);
@@ -246,6 +358,58 @@ test('repository environment must be explicit and locally isolated', () => {
     NODE_ENV: 'production', CARPING_ENV: 'production', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080',
   }), (error: unknown) => error instanceof TransactionUnavailableError);
   assert.equal(assertSafeRepositoryEnvironment({ NODE_ENV: 'production', CARPING_ENV: 'staging' }), 'server');
+});
+
+test('development repository mode requires both loopback emulators and a demo project', () => {
+  const validDevelopmentEnvironment = {
+    NODE_ENV: 'development',
+    CARPING_ENV: 'development',
+    FIREBASE_EMULATOR_PROJECT_ID: 'demo-carping-phase4',
+    FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080',
+    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
+  };
+  const unavailable = (environment: NodeJS.ProcessEnv) =>
+    assert.throws(
+      () => assertSafeRepositoryEnvironment(environment),
+      (error: unknown) => error instanceof TransactionUnavailableError,
+    );
+
+  assert.equal(
+    assertSafeRepositoryEnvironment(validDevelopmentEnvironment),
+    'local_emulator',
+  );
+  unavailable({
+    ...validDevelopmentEnvironment,
+    FIRESTORE_EMULATOR_HOST: '',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    FIREBASE_AUTH_EMULATOR_HOST: '',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    FIRESTORE_EMULATOR_HOST: 'firestore.example.test:8080',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    FIREBASE_AUTH_EMULATOR_HOST: 'auth.example.test:9099',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    FIREBASE_EMULATOR_PROJECT_ID: 'carping-production',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    NODE_ENV: 'test',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    NODE_ENV: 'production',
+  });
+  unavailable({
+    ...validDevelopmentEnvironment,
+    CARPING_ENV: 'production',
+  });
 });
 
 test('rejects invalid and empty IDs, hashes, and idempotency document IDs', async () => {
@@ -337,10 +501,17 @@ test('performs a successful read-before-write transaction through the mock adapt
     const conversation = await tx.getConversation('conv_test_01');
     assert.equal(conversation?.ownerId, 'owner_01');
     tx.createMessage('conv_test_01', message());
-    tx.updateConversation('conv_test_01', { status: 'waiting_for_owner' });
+    tx.updateConversation('conv_test_01', {
+      status: 'waiting_for_owner',
+      lastMessage: { messageId: 'msg_test_01', senderType: 'visitor', text: 'Please move the car.', sequence: 1 },
+    });
   });
   const updatedConversation = fake.documents.get('conversations/conv_test_01');
   assert.equal(updatedConversation?.status, 'waiting_for_owner');
+  assert.deepEqual(updatedConversation?.lastMessage, {
+    messageId: 'msg_test_01', senderType: 'visitor', text: 'Please move the car.', sequence: 1,
+  });
+  assert.equal(updatedConversation?.messageSequence, 1);
   assert.ok(updatedConversation?.updatedAt);
   assert.ok(fake.documents.has('conversations/conv_test_01/messages/msg_test_01'));
   assert.equal(fake.readPaths.length, 1);
@@ -388,6 +559,7 @@ test('initial QR alert bundle creates one canonical message atomically', async (
   const fake = createFakeDb();
   const hash = 'a'.repeat(64);
   await repository(fake).runMessageTransaction(async (tx) => {
+    const feedSequence = await tx.getOwnerNotificationCounter('owner_1');
     tx.createInitialConversation({
       alertId: 'alert_1',
       alert: {
@@ -396,7 +568,8 @@ test('initial QR alert bundle creates one canonical message atomically', async (
       conversationId: 'conv_test_01',
       conversation: {
         conversationId: 'conv_test_01', alertId: 'alert_1', ownerId: 'owner_1',
-        visitorTokenHash: hash, status: 'waiting_for_owner',
+        visitorTokenHash: hash, status: 'waiting_for_owner', messageSequence: 1,
+        lastMessage: { messageId: 'msg_initial', senderType: 'visitor', text: 'QR alert message', sequence: 1 },
       },
       visitorTokenHash: hash,
       capability: {
@@ -404,13 +577,19 @@ test('initial QR alert bundle creates one canonical message atomically', async (
         status: 'waiting_for_owner',
       },
       message: message({
-        messageId: 'msg_initial', text: 'QR alert message', schemaVersion: 1,
+        messageId: 'msg_initial', text: 'QR alert message', sequence: 1, schemaVersion: 1,
       }),
+    });
+    tx.createOwnerNotificationEvent('owner_1', {
+      messageId: 'msg_initial', conversationId: 'conv_test_01', sequence: feedSequence + 1,
+      text: 'QR alert message', alertId: 'alert_1',
     });
   });
   assert.equal(fake.documents.has('conversations/conv_test_01/messages/msg_initial'), true);
   assert.equal(fake.documents.has(`publicConversations/${hash}/messages/msg_initial`), false);
-  assert.equal(fake.documents.size, 4);
+  assert.equal(fake.documents.size, 6);
+  assert.equal(fake.documents.get('privateOwnerNotificationFeeds/owner_1')?.sequence, 1);
+  assert.equal(fake.documents.get('privateOwnerNotificationFeeds/owner_1/events/msg_initial')?.sequence, 1);
 });
 
 test('owner conversation query returns only matching owner documents in updated order', async () => {
@@ -586,6 +765,23 @@ test('duplicate idempotency creation aborts the whole transaction', async () => 
   assert.equal(fake.documents.get(`privateMessageIdempotency/${id}`), existingRecord);
 });
 
+test('initial-alert idempotency records retain the original alert ID', async () => {
+  const id = `idem_${'e'.repeat(64)}`;
+  const fake = createFakeDb();
+  const record = {
+    alertId: 'alert_test_01',
+    conversationId: 'conv_test_01',
+    messageId: 'msg_test_01',
+    actorScopeHash: 'a'.repeat(64),
+    requestFingerprint: 'b'.repeat(64),
+    createdAt: Timestamp.fromMillis(1_700_000_000_000),
+  };
+  const repo = repository(fake);
+  await repo.runMessageTransaction(async (tx) => tx.createIdempotencyRecord(id, record));
+  const loaded = await repo.runMessageTransaction((tx) => tx.getIdempotencyRecord(id));
+  assert.deepEqual(loaded, record);
+});
+
 test('exposes only narrow transaction methods and closes the facade after callback completion', async () => {
   const repo = repository(createFakeDb());
   let captured: MessageTransaction | undefined;
@@ -593,11 +789,13 @@ test('exposes only narrow transaction methods and closes the facade after callba
     captured = tx;
     assert.deepEqual(Object.keys(tx).sort(), [
       'createPrivatePushOutboxJob',
+      'createOwnerNotificationEvent',
       'createIdempotencyRecord',
       'createInitialConversation',
       'createMessage',
       'getConversation',
       'getIdempotencyRecord',
+      'getOwnerNotificationCounter',
       'getPublicCapability',
       'updateAlertStatus',
       'updateConversation',
@@ -696,6 +894,26 @@ test('paginates equal-timestamp messages by descending document ID without gaps 
   const allIds = [...page.messages, ...second.messages].map((record) => record.messageId);
   assert.deepEqual(allIds, ['msg_d', 'msg_c', 'msg_b', 'msg_a']);
   assert.equal(new Set(allIds).size, 4);
+});
+
+test('owner notification delta pages canonical messages chronologically without gaps or duplicates', async () => {
+  const fake = createFakeDb({ queryDocuments: [
+    { id: 'msg_c', data: () => ({ ...message({ messageId: 'msg_c' }), sequence: 3 }) },
+    { id: 'msg_a', data: () => ({ ...message({ messageId: 'msg_a' }), sequence: 1 }) },
+    { id: 'msg_d', data: () => ({ ...message({ messageId: 'msg_d' }), sequence: 4 }) },
+    { id: 'msg_b', data: () => ({ ...message({ messageId: 'msg_b' }), sequence: 2 }) },
+  ] });
+  const repo = repository(fake);
+  const first = await repo.getCanonicalMessageDeltaPage({ conversationId: 'conv_test_01', limit: 2, afterSequence: 0 });
+  assert.deepEqual(first.messages.map((record) => record.messageId), ['msg_a', 'msg_b']);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(fake.orderings, [['sequence', 'asc'], ['documentId', 'asc']]);
+  assert.equal(fake.requestedLimit, 3);
+
+  const second = await repo.getCanonicalMessageDeltaPage({ conversationId: 'conv_test_01', limit: 2, afterSequence: 2 });
+  assert.deepEqual(second.messages.map((record) => record.messageId), ['msg_c', 'msg_d']);
+  assert.equal(second.hasMore, false);
+  assert.equal(new Set([...first.messages, ...second.messages].map((record) => record.messageId)).size, 4);
 });
 
 test('compatibility page deduplicates identical copies and reports conflicting same-ID records', async () => {

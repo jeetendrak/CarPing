@@ -18,9 +18,11 @@ import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { toEpochMillis } from '../../services/tagFallback.ts';
 import { apiFetch, isJsonResponse, parseJsonResponse } from '../../services/apiClient.ts';
-import { createMessageIdempotencyKey } from '../../services/messageIdempotency.ts';
 import {
-  fetchOwnerConversations,
+  clearStoredMessageIdempotencyKey,
+  getStableMessageIdempotencyKey,
+} from '../../services/messageIdempotency.ts';
+import {
   getConversationInboxViewState,
   selectInboxConversation,
   type ConversationInboxItem,
@@ -201,15 +203,17 @@ export function AlertsPage() {
 
 export function MessagesPage() {
   const { firebaseUser } = useAuth();
-  const { markConversationRead, setActiveConversationId } = useNotifications();
+  const {
+    markConversationRead,
+    setActiveConversationId,
+    ownerConversations: conversations,
+    ownerConversationsLoading: conversationListLoading,
+    ownerConversationsError: conversationListError,
+  } = useNotifications();
   const [searchParams] = useSearchParams();
   const targetConversationId = searchParams.get('conversationId');
-  const [conversations, setConversations] = useState<ConversationInboxItem[]>([]);
   const [selected, setSelected] = useState<ConversationInboxItem | null>(null);
-  const [conversationListLoading, setConversationListLoading] = useState(true);
-  const [conversationListError, setConversationListError] = useState('');
   const [targetConversationMissing, setTargetConversationMissing] = useState(false);
-  const conversationListLoadedRef = useRef(false);
   const [messages, setMessages] = useState<MessageView[]>([]);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -222,54 +226,20 @@ export function MessagesPage() {
   const messageCursorRef = useRef<string | undefined>(undefined);
   const [messageCursor, setMessageCursor] = useState<string | undefined>();
   const messageCursorInitializedRef = useRef(false);
-  const pendingReplyRef = useRef<{ text: string; key: string } | null>(null);
   const historyGenerationRef = useRef(0);
   const selectedConversationIdRef = useRef(selected?.conversationId || null);
   selectedConversationIdRef.current = selected?.conversationId || null;
 
   useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      if (!firebaseUser) {
-        if (active) {
-          setConversationListLoading(false);
-          setConversationListError('Sign in to load anonymous conversations.');
-        }
-        return;
-      }
-      if (!conversationListLoadedRef.current && active) setConversationListLoading(true);
-      try {
-        const list = await fetchOwnerConversations(firebaseUser, {
-          request: apiFetch,
-          isJsonResponse,
-          parseJsonResponse,
-        });
-        if (!active) return;
-        conversationListLoadedRef.current = true;
-        setConversations(list);
-        setConversationListError('');
-        const selection = selectInboxConversation({
-          conversations: list,
-          targetConversationId,
-          previousConversationId: selectedConversationIdRef.current,
-        });
-        setTargetConversationMissing(selection.targetMissing);
-        setSelected(selection.selected);
-      } catch (error) {
-        if (active) {
-          setConversationListError(error instanceof Error ? error.message : 'Unable to load conversations.');
-        }
-      } finally {
-        if (active) setConversationListLoading(false);
-      }
-    };
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [firebaseUser, targetConversationId]);
+    if (conversationListLoading || conversationListError) return;
+    const selection = selectInboxConversation({
+      conversations,
+      targetConversationId,
+      previousConversationId: selectedConversationIdRef.current,
+    });
+    setTargetConversationMissing(selection.targetMissing);
+    setSelected(selection.selected);
+  }, [conversations, conversationListLoading, conversationListError, targetConversationId]);
 
   const conversationListState = getConversationInboxViewState({
     loading: conversationListLoading,
@@ -376,10 +346,11 @@ export function MessagesPage() {
     setMessageError('');
     try {
       const normalizedText = text.trim();
-      const attempt = pendingReplyRef.current?.text === normalizedText
-        ? pendingReplyRef.current
-        : { text: normalizedText, key: createMessageIdempotencyKey() };
-      pendingReplyRef.current = attempt;
+      const idempotencyScope = `owner-message:${selected.conversationId}`;
+      const idempotencyKey = await getStableMessageIdempotencyKey(
+        idempotencyScope,
+        { message: normalizedText },
+      );
       const idToken = await firebaseUser?.getIdToken();
       if (!idToken) throw new Error('Authentication required. Please sign in again.');
       const response = await apiFetch(
@@ -387,13 +358,13 @@ export function MessagesPage() {
         {
           method: 'POST',
           headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: normalizedText, idempotencyKey: attempt.key }),
+          body: JSON.stringify({ message: normalizedText, idempotencyKey }),
         },
       );
       if (!isJsonResponse(response)) throw new Error('Message service could not confirm delivery. Retry safely.');
       const result = await parseJsonResponse<{ error?: string }>(response);
       if (!response.ok) throw new Error(result.error || 'Unable to send reply.');
-      pendingReplyRef.current = null;
+      await clearStoredMessageIdempotencyKey(idempotencyScope);
       setDraft('');
       await loadConversationMessages();
     } catch (error) {

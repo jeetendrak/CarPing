@@ -1,13 +1,34 @@
+import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
 import {
   normalizeMetaStatus,
-  hasMetaInboundMessages,
   sanitizeMetaText,
   verifyMetaWebhookSignature,
   verifyMetaWebhookToken,
 } from '../providers/metaWebhookAdapter.ts';
 import { applyMetaProviderStatus } from '../repositories/metaNotificationRepository.ts';
 import { enforceRateLimits } from './rateLimitResponses.ts';
+import { resolveMetaWhatsAppReplyBinding } from '../repositories/metaNotificationRepository.ts';
+import { createMessageService } from '../services/messageService.ts';
+import { messageRepository } from '../repositories/messageRepository.ts';
+import { normalizeContactNumber } from '../../src/services/contactNumber.ts';
+
+const messaging = createMessageService(messageRepository);
+
+export interface MetaWebhookDependencies {
+  resolveReplyBinding: typeof resolveMetaWhatsAppReplyBinding;
+  sendOwnerMessage: (
+    conversationId: string,
+    verifiedOwnerUid: string,
+    input: { message: string; idempotencyKey: string },
+  ) => Promise<{ duplicate?: boolean }>;
+}
+
+const productionDependencies: MetaWebhookDependencies = {
+  resolveReplyBinding: resolveMetaWhatsAppReplyBinding,
+  sendOwnerMessage: (conversationId, ownerUid, input) =>
+    messaging.sendOwnerMessage(conversationId, ownerUid, input, 'whatsapp'),
+};
 
 export const META_WEBHOOK_MOUNT_PATH = '/api/webhooks/notifications/meta';
 
@@ -15,7 +36,7 @@ interface RawBodyRequest extends Request {
   rawBody?: Buffer;
 }
 
-export function createMetaWebhookRouter(): express.Router {
+export function createMetaWebhookRouter(dependencies: MetaWebhookDependencies = productionDependencies): express.Router {
   const router = express.Router();
 
   router.get('/', (req: Request, res: Response) => {
@@ -83,7 +104,10 @@ export function createMetaWebhookRouter(): express.Router {
       }
 
       const outcomes: string[] = [];
-      let unsupportedInboundMessages = false;
+      let inboundProcessed = 0;
+      let inboundRejected = 0;
+      let duplicateInbound = 0;
+      let sawInboundMessages = false;
       for (const entry of entries) {
         const changes = entry.changes as unknown[];
         if (changes.some((change) => !change || typeof change !== 'object' || Array.isArray(change))) {
@@ -96,11 +120,58 @@ export function createMetaWebhookRouter(): express.Router {
             res.status(400).json({ error: 'Malformed Meta callback change value.' });
             return;
           }
-          if (hasMetaInboundMessages(value)) {
-            // This release does not support inbound WhatsApp chat. Acknowledge
-            // receipt transparently to avoid provider retry storms, but report
-            // zero processed messages and an explicit unsupported flag.
-            unsupportedInboundMessages = true;
+          const rawMessages = (value as Record<string, unknown>).messages;
+          if (rawMessages !== undefined && !Array.isArray(rawMessages)) {
+            res.status(400).json({ error: 'Malformed Meta callback messages.' });
+            return;
+          }
+          if (Array.isArray(rawMessages) && rawMessages.length > 0) sawInboundMessages = true;
+          for (const rawMessage of (rawMessages || []) as unknown[]) {
+            if (!rawMessage || typeof rawMessage !== 'object' || Array.isArray(rawMessage)) {
+              res.status(400).json({ error: 'Malformed Meta callback message.' });
+              return;
+            }
+            const message = rawMessage as Record<string, unknown>;
+            const providerMessageId = sanitizeMetaText(message.id, 200);
+            const rawFrom = sanitizeMetaText(message.from, 20);
+            const senderPhone = /^\d{8,15}$/.test(rawFrom)
+              ? normalizeContactNumber(`+${rawFrom}`)
+              : normalizeContactNumber(rawFrom);
+            const context = message.context && typeof message.context === 'object' && !Array.isArray(message.context)
+              ? message.context as Record<string, unknown>
+              : {};
+            const contextProviderId = sanitizeMetaText(context.id, 200);
+            const textObject = message.text && typeof message.text === 'object' && !Array.isArray(message.text)
+              ? message.text as Record<string, unknown>
+              : {};
+            const text = sanitizeMetaText(textObject.body, 1000);
+            if (!providerMessageId || !senderPhone || !contextProviderId || !text || message.type !== 'text') {
+              inboundRejected += 1;
+              continue;
+            }
+            try {
+              const binding = await dependencies.resolveReplyBinding({
+                providerId: contextProviderId,
+                senderPhone,
+              });
+              if (!binding) {
+                inboundRejected += 1;
+                continue;
+              }
+              const result = await dependencies.sendOwnerMessage(
+                binding.conversationId,
+                binding.ownerUid,
+                {
+                  message: text,
+                  idempotencyKey: crypto.createHash('sha256')
+                    .update(`carping:meta-inbound:v1\0${providerMessageId}`).digest('hex'),
+                },
+              );
+              inboundProcessed += 1;
+              if (result.duplicate) duplicateInbound += 1;
+            } catch {
+              inboundRejected += 1;
+            }
           }
           const rawStatuses = (value as Record<string, unknown>).statuses;
           if (rawStatuses === undefined) continue;
@@ -131,8 +202,8 @@ export function createMetaWebhookRouter(): express.Router {
 
       res.json({
         received: true,
-        processed: outcomes.length,
-        ...(unsupportedInboundMessages ? { unsupportedInboundMessages: true } : {}),
+        processed: outcomes.length + inboundProcessed,
+        ...(sawInboundMessages ? { inboundProcessed, inboundRejected, duplicateInbound } : {}),
       });
     } catch {
       res.status(500).json({ error: 'Notification callback processing failed.' });

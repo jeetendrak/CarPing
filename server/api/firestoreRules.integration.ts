@@ -76,6 +76,29 @@ function digitalTag(tagId: string, orderId?: string) {
   };
 }
 
+function validVehicle(vehicleId: string, ownerId: string) {
+  return {
+    vehicleId,
+    ownerId,
+    vehicleType: 'car',
+    brand: 'CarPing Test Motors',
+    model: 'Local Test Car',
+    registrationNumber: 'TEST-CP-0001',
+    colour: 'Silver',
+    description: 'Synthetic rules test vehicle',
+    parkingLocation: 'Local Emulator Lot',
+    parkingSlot: 'TEST-1',
+    publicDisplaySettings: {
+      allowAnonymousMessages: true,
+      allowMaskedCalls: false,
+      allowEmergency: true,
+    },
+    status: 'active',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+}
+
 async function seedDocument(collectionName: string, documentId: string, data: Record<string, unknown>) {
   await environment().withSecurityRulesDisabled(async (context) => {
     await setDoc(doc(context.firestore(), collectionName, documentId), data);
@@ -169,6 +192,67 @@ before(async () => {
 
 beforeEach(async () => environment().clearFirestore());
 after(async () => testEnvironment?.cleanup());
+
+test('verified owner can create a valid vehicle while unverified owners cannot', async () => {
+  const vehicleId = 'vehicle_rules_verified_create_01';
+  const verifiedDb = environment().authenticatedContext('owner_vehicle_rules_01', {
+    email: 'vehicle-owner@example.invalid',
+    email_verified: true,
+  }).firestore();
+  const unverifiedDb = environment().authenticatedContext('owner_vehicle_unverified_01', {
+    email: 'unverified-owner@example.invalid',
+    email_verified: false,
+  }).firestore();
+
+  await assertSucceeds(setDoc(
+    doc(verifiedDb, 'vehicles', vehicleId),
+    validVehicle(vehicleId, 'owner_vehicle_rules_01'),
+  ));
+  await assertFails(setDoc(
+    doc(unverifiedDb, 'vehicles', 'vehicle_rules_unverified_create_01'),
+    validVehicle('vehicle_rules_unverified_create_01', 'owner_vehicle_unverified_01'),
+  ));
+});
+
+test('owner cannot create or update a vehicle owned by another account', async () => {
+  const ownerA = 'owner_vehicle_rules_a_01';
+  const ownerB = 'owner_vehicle_rules_b_01';
+  const ownerADb = environment().authenticatedContext(ownerA, {
+    email: 'owner-a@example.invalid', email_verified: true,
+  }).firestore();
+  const vehicleId = 'vehicle_rules_owner_b_01';
+
+  await assertFails(setDoc(
+    doc(ownerADb, 'vehicles', vehicleId),
+    validVehicle(vehicleId, ownerB),
+  ));
+
+  await seedDocument('vehicles', vehicleId, {
+    ...validVehicle(vehicleId, ownerB),
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  await assertFails(updateDoc(doc(ownerADb, 'vehicles', vehicleId), {
+    brand: 'Unauthorized edit',
+    updatedAt: serverTimestamp(),
+  }));
+});
+
+test('vehicle create rule rejects missing and invalid required fields', async () => {
+  const ownerId = 'owner_vehicle_rules_invalid_01';
+  const db = environment().authenticatedContext(ownerId, {
+    email: 'valid-owner@example.invalid', email_verified: true,
+  }).firestore();
+
+  const missingModel = validVehicle('vehicle_rules_missing_model_01', ownerId) as Record<string, unknown>;
+  delete missingModel.model;
+  await assertFails(setDoc(doc(db, 'vehicles', 'vehicle_rules_missing_model_01'), missingModel));
+
+  await assertFails(setDoc(
+    doc(db, 'vehicles', 'vehicle_rules_invalid_type_01'),
+    { ...validVehicle('vehicle_rules_invalid_type_01', ownerId), vehicleType: 'truck' },
+  ));
+});
 
 
 test('ordinary Admin browser cannot create, update, or delete payment gateway settings', async () => {
@@ -980,4 +1064,54 @@ test('messaging rule hardening preserves owner access to unrelated vehicle recor
   const db = environment().authenticatedContext(fixture.ownerUid).firestore();
 
   await assertSucceeds(getDoc(doc(db, 'vehicles', 'vehicle_rules_messaging_01')));
+});
+
+test('private owner contact profile is readable only by that owner or an authorized admin', async () => {
+  const ownerId = 'owner_rules_private_profile_01';
+  const profileId = ownerId;
+  await seedDocument('privateProfiles', profileId, {
+    userId: ownerId,
+    email: 'private-owner@example.com',
+    phone: '+919876543210',
+    whatsappNumber: '+919876543211',
+    emailAlerts: true,
+    whatsappAlerts: false,
+  });
+  const ownerDb = environment().authenticatedContext(ownerId).firestore();
+  const otherOwnerDb = environment().authenticatedContext('owner_rules_private_profile_02').firestore();
+  const visitorDb = environment().unauthenticatedContext().firestore();
+
+  await assertSucceeds(getDoc(doc(ownerDb, 'privateProfiles', profileId)));
+  await assertFails(getDoc(doc(otherOwnerDb, 'privateProfiles', profileId)));
+  await assertFails(getDoc(doc(visitorDb, 'privateProfiles', profileId)));
+  await assertFails(getDocs(collection(ownerDb, 'privateProfiles')));
+});
+
+test('Meta notification mappings, callback events and WhatsApp bindings are server-only', async () => {
+  const collections = ['notificationProviderIds', 'notificationCallbackEvents', 'whatsappConversationBindings'];
+  for (const collectionName of collections) {
+    await seedDocument(collectionName, 'meta_rules_private_record_01', {
+      provider: 'meta',
+      providerId: 'wamid.rules-private-record',
+      notificationId: 'meta_rules_notification_01',
+      ownerUid: 'owner_rules_meta_01',
+      conversationId: 'conversation_rules_meta_01',
+      recipientReference: 'a'.repeat(64),
+      status: 'accepted',
+    });
+  }
+  const ownerDb = environment().authenticatedContext('owner_rules_meta_01').firestore();
+  const visitorDb = environment().unauthenticatedContext().firestore();
+  for (const collectionName of collections) {
+    const ownerCollection = collection(ownerDb, collectionName);
+    const visitorCollection = collection(visitorDb, collectionName);
+    const ownerRecord = doc(ownerDb, collectionName, 'meta_rules_private_record_01');
+    const visitorRecord = doc(visitorDb, collectionName, 'meta_rules_private_record_01');
+    await assertFails(getDoc(ownerRecord));
+    await assertFails(getDocs(ownerCollection));
+    await assertFails(setDoc(doc(ownerDb, collectionName, 'client-write'), { provider: 'meta' }));
+    await assertFails(getDoc(visitorRecord));
+    await assertFails(getDocs(visitorCollection));
+    await assertFails(setDoc(doc(visitorDb, collectionName, 'client-write'), { provider: 'meta' }));
+  }
 });

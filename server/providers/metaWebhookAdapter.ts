@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export type MetaDeliveryStatus = 'accepted' | 'sent' | 'delivered' | 'failed' | 'unknown';
+export type MetaDeliveryStatus = 'accepted' | 'sent' | 'delivered' | 'read' | 'failed' | 'unknown';
 
 export function verifyMetaWebhookSignature(
   rawBody: Buffer,
@@ -30,6 +30,7 @@ export function normalizeMetaStatus(status: unknown): MetaDeliveryStatus {
     status === 'accepted' ||
     status === 'sent' ||
     status === 'delivered' ||
+    status === 'read' ||
     status === 'failed'
   ) {
     return status;

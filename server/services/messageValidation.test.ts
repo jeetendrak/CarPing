@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   MessageValidationError,
   validateCreateMessageInput,
+  normalizeIdempotencyKey,
 } from './messageValidation.ts';
 
 test('valid message is normalized using current sanitation conventions', () => {
@@ -53,6 +54,17 @@ test('malformed, short, and long idempotency keys are rejected', () => {
       () => validateCreateMessageInput({ message: 'Hello', idempotencyKey }),
       (error: unknown) => error instanceof MessageValidationError &&
         error.code === 'INVALID_IDEMPOTENCY_KEY'
+    );
+  }
+});
+
+test('required idempotency keys are validated and normalized', () => {
+  assert.equal(normalizeIdempotencyKey('A'.repeat(64)), 'a'.repeat(64));
+  for (const idempotencyKey of [undefined, null, '', 'z'.repeat(64), 'a'.repeat(31)]) {
+    assert.throws(
+      () => normalizeIdempotencyKey(idempotencyKey),
+      (error: unknown) => error instanceof MessageValidationError &&
+        error.code === 'INVALID_IDEMPOTENCY_KEY',
     );
   }
 });

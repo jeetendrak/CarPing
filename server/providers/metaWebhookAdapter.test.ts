@@ -23,7 +23,8 @@ test('Meta webhook verification token comparison and status normalization are co
   assert.equal(verifyMetaWebhookToken('wrong-token', 'test-token'), false);
   assert.equal(verifyMetaWebhookToken('test-token', ''), false);
   assert.equal(normalizeMetaStatus('delivered'), 'delivered');
-  assert.equal(normalizeMetaStatus('read'), 'unknown');
+  assert.equal(normalizeMetaStatus('read'), 'read');
+  assert.equal(normalizeMetaStatus('unsupported'), 'unknown');
 });
 
 test('inbound WhatsApp messages are detectable so deferred events are not silently reported processed', () => {

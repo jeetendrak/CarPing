@@ -1,4 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
+import { readMetaWhatsAppProviderConfig, sendMetaWhatsAppTemplate } from './metaWhatsAppProvider.ts';
 
 export interface NotificationPayload {
   alertId: string;
@@ -16,8 +17,8 @@ export interface NotificationPayload {
 export interface ProviderResult {
   channel: 'in_app' | 'email' | 'whatsapp' | 'sms' | 'masked_call';
   configured: boolean;
-  mode: 'live' | 'dev_simulated' | 'unconfigured' | 'unimplemented';
-  status: 'delivered' | 'queued' | 'simulated' | 'unavailable' | 'failed';
+  mode: 'live' | 'sandbox' | 'dev_simulated' | 'unconfigured' | 'unimplemented';
+  status: 'accepted' | 'delivered' | 'queued' | 'simulated' | 'unavailable' | 'failed' | 'skipped';
   detail: string;
 }
 
@@ -339,27 +340,9 @@ export const EmailNotificationProvider = {
 };
 
 export const WhatsAppNotificationProvider = {
-  isConfigured: () =>
-    Boolean(process.env.WHATSAPP_API_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
+  isConfigured: () => readMetaWhatsAppProviderConfig() !== null,
   async send(payload: NotificationPayload): Promise<ProviderResult> {
-    if (!this.isConfigured()) {
-      return {
-        channel: 'whatsapp',
-        configured: false,
-        mode: isProd ? 'unconfigured' : 'dev_simulated',
-        status: isProd ? 'unavailable' : 'simulated',
-        detail: isProd
-          ? 'Official WhatsApp Business API credentials not configured.'
-          : `[DEV SIMULATION] WhatsApp template alert simulated for ${payload.vehicleLabel}.`,
-      };
-    }
-    return {
-      channel: 'whatsapp',
-      configured: true,
-      mode: 'unimplemented',
-      status: 'unavailable',
-      detail: 'WhatsApp Cloud API delivery is not implemented.',
-    };
+    return (await sendMetaWhatsAppTemplate(payload)).result;
   },
 };
 
@@ -380,9 +363,9 @@ export const SMSNotificationProvider = {
     return {
       channel: 'sms',
       configured: true,
-      mode: 'live',
-      status: 'queued',
-      detail: 'SMS notification queued.',
+      mode: 'unimplemented',
+      status: 'unavailable',
+      detail: 'SMS provider delivery is not implemented.',
     };
   },
 };

@@ -1,13 +1,15 @@
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { FieldValue, type DocumentSnapshot } from 'firebase-admin/firestore';
+import { FieldValue, type DocumentReference, type DocumentSnapshot } from 'firebase-admin/firestore';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   checkSingleDatabaseHealth,
   firebaseConfig,
+  ACTIVE_FIRESTORE_DATABASE_ID,
   IS_STAGING_ENVIRONMENT,
   getAdminAuth,
   getAdminDb,
+  getAdminSdkStatus,
   verifyFirebaseIdToken,
   type VerifiedUser,
 } from '../configuration/firebaseConfig.ts';
@@ -39,10 +41,18 @@ import {
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
 import { enforceRateLimits } from './rateLimitResponses.ts';
+import { createRequireAuth, type AuthedRequest } from './requireAuth.ts';
 import { getRateLimitStoreHealth } from '../services/rateLimitStore.ts';
-import { createMessageService } from '../services/messageService.ts';
+import {
+  createMessageService,
+  deriveInitialAlertVisitorToken,
+} from '../services/messageService.ts';
 import { projectConversationStatusToAlert } from '../services/conversationStatusProjection.ts';
-import { sendQrNotificationsBestEffort } from '../services/qrNotificationDelivery.ts';
+import { sendQrNotificationsForNewAlert } from '../services/qrNotificationDelivery.ts';
+import { resolveQrNotificationRecipients } from '../services/qrNotificationRecipients.ts';
+import { deliverMetaWhatsAppAlert } from '../services/metaWhatsAppDelivery.ts';
+import { normalizeContactNumber, prepareContactNumberUpdate } from '../../src/services/contactNumber.ts';
+import { defaultNotificationPreferences } from '../../src/services/notificationPreferences.ts';
 import {
   messageRepository,
   MessageRepositoryError,
@@ -52,7 +62,20 @@ import {
   ConversationAuthorizationError,
 } from '../services/conversationAuthorization.ts';
 import { safeErrorSummary } from '../services/safeLogging.ts';
-import { MessageValidationError } from '../services/messageValidation.ts';
+import {
+  assertLocalTestPaymentRuntime,
+  assertPendingLocalTestQr,
+  isCompletedLocalTestQr,
+  isLocalTestPaymentRuntime,
+  LocalTestPaymentError,
+  localTestOrderId,
+  localTestProviderOrderId,
+  localTestProviderPaymentId,
+} from '../services/localTestPayment.ts';
+import {
+  MessageValidationError,
+  normalizeIdempotencyKey,
+} from '../services/messageValidation.ts';
 import {
   createVisitorPushService,
   getPublicVisitorPushConfiguration,
@@ -99,11 +122,6 @@ import {
   type GatewayUpdateInput,
 } from '../services/platformConfig.ts';
 import type { FeatureFlagKey, PaymentGatewayId } from '../../src/types/index.ts';
-
-interface AuthedRequest extends Request {
-  user?: VerifiedUser;
-  idToken?: string;
-}
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;
@@ -153,21 +171,30 @@ async function safeReadExternalJson<T>(
   }
 }
 
-async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Missing Authorization Bearer token' });
-    return;
-  }
-  const token = authHeader.slice(7).trim();
-  try {
-    const user = await verifyFirebaseIdToken(token);
-    req.user = user;
-    req.idToken = token;
-    next();
-  } catch (err) {
-    res.status(401).json({ error: 'Invalid authentication token.' });
-  }
+const requireAuth = createRequireAuth(verifyFirebaseIdToken);
+
+function getLocalTestPaymentRuntime() {
+  const db = getAdminDb();
+  const auth = getAdminAuth();
+  const adminStatus = getAdminSdkStatus();
+  return {
+    nodeEnvironment: process.env.NODE_ENV,
+    carpingEnvironment: process.env.CARPING_ENV,
+    projectId: firebaseConfig.projectId,
+    firestoreEmulatorHost: process.env.FIRESTORE_EMULATOR_HOST,
+    authEmulatorHost: process.env.FIREBASE_AUTH_EMULATOR_HOST,
+    firestoreDatabaseId: ACTIVE_FIRESTORE_DATABASE_ID,
+    adminFirestoreProjectId:
+      db && adminStatus.configured && adminStatus.projectMatch ? firebaseConfig.projectId : undefined,
+    adminAuthProjectId:
+      auth && adminStatus.authConfigured && adminStatus.projectMatch ? firebaseConfig.projectId : undefined,
+    ...(db ? { firestore: { listCollections: () => db.listCollections() } } : {}),
+    ...(auth ? { auth: { getUser: (uid: string) => auth.getUser(uid) } } : {}),
+  };
+}
+
+function isLocalTestPaymentEnabled(): boolean {
+  return isLocalTestPaymentRuntime(getLocalTestPaymentRuntime());
 }
 
 function respondWithMessagingError(res: Response, error: unknown): void {
@@ -464,7 +491,7 @@ export function createApiRouter() {
         activeGatewayId: activeGatewayId || null,
         checkoutAvailable:
           Boolean(activeGatewayId && isGatewayConfigured(runtime[activeGatewayId as PaymentGatewayId])),
-        devTestCheckoutAvailable: false,
+        devTestCheckoutAvailable: isLocalTestPaymentEnabled(),
       });
     } catch (err) {
       res.status(500).json({
@@ -753,6 +780,13 @@ export function createApiRouter() {
       { key: `scan_alert_ip:${clientIp}`, maxRequests: 100, windowMs: 10 * 60 * 1000 },
       { key: `scan_alert:${clientIp}:${tokenHash}`, maxRequests: 8, windowMs: 10 * 60 * 1000 },
     ], 'Too many alerts submitted. Please try again later.'))) return;
+    let idempotencyKey: string;
+    try {
+      idempotencyKey = normalizeIdempotencyKey(req.body?.idempotencyKey);
+    } catch (error) {
+      respondWithMessagingError(res, error);
+      return;
+    }
 
     try {
       const publicTag = await getDocByPath(`publicTagIndex/${tokenHash}`);
@@ -794,7 +828,7 @@ export function createApiRouter() {
       const alertId = generateId('alt');
       const conversationId = generateId('conv');
       const messageId = generateId('msg');
-      const visitorSecureToken = generateSecureToken(24);
+      const visitorSecureToken = deriveInitialAlertVisitorToken(tokenHash, idempotencyKey);
       const visitorTokenHash = sha256Hex(visitorSecureToken);
       const vehicleLabel = [
         publicTag.colour,
@@ -840,6 +874,8 @@ export function createApiRouter() {
             vehicleLabel,
             issueCategory,
             status: 'waiting_for_owner',
+            messageSequence: 1,
+            lastMessage: { messageId, senderType: 'visitor', text: initialText, sequence: 1 },
             createdAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           };
@@ -854,7 +890,7 @@ export function createApiRouter() {
             updatedAt: FieldValue.serverTimestamp(),
           };
 
-      await messaging.createInitialConversation({
+      const creation = await messaging.createInitialConversation({
         alertId,
         alert: alertData,
         conversationId,
@@ -868,57 +904,73 @@ export function createApiRouter() {
           text: initialText,
           channel: 'web',
           createdAt: FieldValue.serverTimestamp(),
+          sequence: 1,
           schemaVersion: 1,
         },
-      });
+      }, idempotencyKey, tokenHash);
 
-      // Resolve owner email securely server-side when Admin SDK is available (never exposed to visitor)
-      let ownerRecipientEmail: string | undefined;
-      let emailAlertsEnabled = true;
-      if (getAdminDb()) {
+      // Resolve contacts only from the private owner profile. These values are
+      // passed to server-side providers and are never included in the visitor response.
+      let recipients = resolveQrNotificationRecipients(undefined);
+      if (!creation.duplicate && getAdminDb()) {
         try {
           const ownerPrivate = await getDocByPath(`privateProfiles/${String(routing.ownerId)}`);
-          const prefs = (ownerPrivate?.preferences as Record<string, unknown>) || {};
-          if (prefs.emailAlerts === false) {
-            emailAlertsEnabled = false;
-          } else if (typeof ownerPrivate?.email === 'string' && ownerPrivate.email.includes('@')) {
-            ownerRecipientEmail = ownerPrivate.email;
-          }
+          recipients = resolveQrNotificationRecipients(ownerPrivate);
         } catch {
-          // Leave undefined; notification status reports honestly
+          // Missing profile/contact produces an unavailable channel status below.
         }
       }
 
       // Dispatch modular notifications honestly
       const notifPayload = {
-        alertId,
+        alertId: creation.alertId,
+        conversationId: creation.conversationId,
         vehicleLabel,
         issueCategory,
         message: initialText,
         urgency,
         timestamp: new Date().toISOString(),
         dashboardLink: '/dashboard/alerts',
-        ...(ownerRecipientEmail ? { recipientEmail: ownerRecipientEmail } : {}),
+        ...(recipients.recipientEmail ? { recipientEmail: recipients.recipientEmail } : {}),
+        ...(recipients.recipientPhone ? { recipientPhone: recipients.recipientPhone } : {}),
+        ...(recipients.whatsappNumber ? { whatsappNumber: recipients.whatsappNumber } : {}),
       };
-      const notificationStatus = await sendQrNotificationsBestEffort({
-        email: () => emailAlertsEnabled
-          ? EmailNotificationProvider.send(notifPayload)
-          : Promise.resolve({
-              channel: 'email' as const,
-              configured: EmailNotificationProvider.isConfigured(),
-              mode: 'live' as const,
-              status: 'unavailable' as const,
-              detail: 'Owner disabled email alerts in notification preferences.',
-            }),
-        whatsapp: () => WhatsAppNotificationProvider.send(notifPayload),
+      const notificationStatus = await sendQrNotificationsForNewAlert(!creation.duplicate, {
+        email: () => EmailNotificationProvider.send(notifPayload),
+        whatsapp: () => deliverMetaWhatsAppAlert({
+          ownerUid: String(routing.ownerId),
+          conversationId: creation.conversationId,
+          alertId: creation.alertId,
+          recipient: recipients.whatsappNumber || '',
+          payload: notifPayload,
+          enabled: recipients.enabled.whatsapp,
+        }),
         sms: () => SMSNotificationProvider.send(notifPayload),
+      }, undefined, {
+        email: {
+          enabled: recipients.enabled.email,
+          recipientAvailable: Boolean(recipients.recipientEmail),
+          configured: EmailNotificationProvider.isConfigured(),
+        },
+        whatsapp: {
+          enabled: recipients.enabled.whatsapp,
+          recipientAvailable: Boolean(recipients.whatsappNumber),
+          configured: WhatsAppNotificationProvider.isConfigured(),
+        },
+        sms: {
+          enabled: recipients.enabled.sms,
+          recipientAvailable: Boolean(recipients.recipientPhone),
+          configured: SMSNotificationProvider.isConfigured(),
+        },
       });
 
-      res.status(201).json({
+      res.status(creation.duplicate ? 200 : 201).json({
         success: true,
-        referenceId: `CP-${alertId.slice(-6).toUpperCase()}`,
-        alertId,
-        conversationId,
+        duplicate: creation.duplicate,
+        referenceId: `CP-${creation.alertId.slice(-6).toUpperCase()}`,
+        alertId: creation.alertId,
+        conversationId: creation.conversationId,
+        messageId: creation.messageId,
         conversationToken: visitorSecureToken,
         conversationUrl: `/conversation/${visitorSecureToken}`,
         issueCategory,
@@ -932,6 +984,10 @@ export function createApiRouter() {
         },
       });
     } catch (err) {
+      if (err instanceof MessageValidationError || err instanceof MessageRepositoryError) {
+        respondWithMessagingError(res, err);
+        return;
+      }
       console.error('[CarPing] QR alert submission failed', {
         errorType: err instanceof Error ? err.name : 'UnknownError',
       });
@@ -1019,7 +1075,11 @@ export function createApiRouter() {
       return;
     }
     try {
-      res.json({ conversations: await messaging.getOwnerConversations(req.user.uid) });
+      res.json(await messaging.getOwnerConversationSnapshot(
+        req.user.uid,
+        req.query.messageCursor,
+        req.query.messageLimit,
+      ));
     } catch (error) {
       respondWithMessagingError(res, error);
     }
@@ -2551,7 +2611,8 @@ export function createApiRouter() {
 
       const fullName = sanitizeText(req.body?.fullName, 120);
       const email = sanitizeText(req.body?.email, 200).toLowerCase();
-      const phone = sanitizeText(req.body?.phone, 30);
+      const rawPhone = sanitizeText(req.body?.phone, 30);
+      const phone = normalizeContactNumber(rawPhone);
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
       const role = ['user', 'admin', 'superadmin'].includes(String(req.body?.role))
         ? String(req.body.role)
@@ -2565,6 +2626,10 @@ export function createApiRouter() {
 
       if (!fullName || !email || !email.includes('@')) {
         res.status(400).json({ error: 'Valid full name and email address are required.' });
+        return;
+      }
+      if (phone === null) {
+        res.status(400).json({ error: 'Enter a valid Indian or international phone number.' });
         return;
       }
       if (password.length < 6) {
@@ -2603,13 +2668,10 @@ export function createApiRouter() {
               email,
               phone,
               alternatePhone: '',
-              whatsappNumber: phone,
-              preferences: {
-                inAppAlerts: true,
-                emailAlerts: true,
-                smsAlerts: false,
-                whatsappAlerts: false,
-              },
+              whatsappNumber: '',
+              phoneVerificationStatus: 'unverified',
+              whatsappVerificationStatus: 'unverified',
+              preferences: defaultNotificationPreferences(),
               privacySettings: {
                 allowAnonymousMessages: true,
                 allowMaskedCalls: false,
@@ -2686,8 +2748,19 @@ export function createApiRouter() {
         req.body?.email !== undefined
           ? sanitizeText(req.body.email, 200).toLowerCase()
           : undefined;
-      const phone =
-        req.body?.phone !== undefined ? sanitizeText(req.body.phone, 30) : undefined;
+      const rawPhone = req.body?.phone !== undefined ? sanitizeText(req.body.phone, 30) : undefined;
+      const phone = rawPhone !== undefined ? normalizeContactNumber(rawPhone) : undefined;
+      const rawWhatsApp = req.body?.whatsappNumber !== undefined
+        ? sanitizeText(req.body.whatsappNumber, 30)
+        : undefined;
+      const whatsappNumber = rawWhatsApp !== undefined
+        ? normalizeContactNumber(rawWhatsApp)
+        : undefined;
+      if ((rawPhone !== undefined && phone === null) ||
+        (rawWhatsApp !== undefined && whatsappNumber === null)) {
+        res.status(400).json({ error: 'Enter a valid Indian or international phone number.' });
+        return;
+      }
       const role = ['user', 'admin', 'superadmin'].includes(String(req.body?.role))
         ? String(req.body.role)
         : undefined;
@@ -2780,17 +2853,24 @@ export function createApiRouter() {
         });
 
         if (existingPriv) {
+          const contactUpdate = prepareContactNumberUpdate({
+            previousPhone: existingPriv.phone,
+            previousWhatsAppNumber: existingPriv.whatsappNumber,
+            ...(phone !== undefined ? { phone } : {}),
+            ...(whatsappNumber !== undefined ? { whatsappNumber } : {}),
+          });
+          if (!contactUpdate) {
+            res.status(400).json({ error: 'Enter a valid Indian or international phone number.' });
+            return;
+          }
           const privPatch: Record<string, unknown> = {
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            ...contactUpdate,
           };
-          const privMergeFields = ['updatedAt'];
+          const privMergeFields = ['updatedAt', ...Object.keys(contactUpdate)];
           if (email) {
             privPatch.email = email;
             privMergeFields.push('email');
-          }
-          if (phone !== undefined) {
-            privPatch.phone = phone;
-            privMergeFields.push('phone');
           }
           writes.push({
             docPath: `privateProfiles/${targetUserId}`,
@@ -2805,13 +2885,10 @@ export function createApiRouter() {
               email: effectiveEmail,
               phone: phone || '',
               alternatePhone: '',
-              whatsappNumber: phone || '',
-              preferences: {
-                inAppAlerts: true,
-                emailAlerts: true,
-                smsAlerts: false,
-                whatsappAlerts: false,
-              },
+              whatsappNumber: whatsappNumber || '',
+              phoneVerificationStatus: 'unverified',
+              whatsappVerificationStatus: 'unverified',
+              preferences: defaultNotificationPreferences(),
               privacySettings: {
                 allowAnonymousMessages: true,
                 allowMaskedCalls: false,
@@ -2960,7 +3037,7 @@ export function createApiRouter() {
   async function fulfillPaidOrderLegacy(params: {
     order: Record<string, unknown>;
     orderId: string;
-    provider: 'razorpay' | 'cashfree' | 'easebuzz' | 'google_upi' | 'dev_test';
+    provider: 'razorpay' | 'cashfree' | 'easebuzz' | 'google_upi';
     providerOrderId: string;
     providerPaymentId: string;
     mode: 'production' | 'test';
@@ -2983,7 +3060,6 @@ export function createApiRouter() {
       cashfree: 'cf',
       easebuzz: 'eb',
       google_upi: 'upi',
-      dev_test: 'tst',
     };
     const sanitizedProviderPayId = providerPaymentId.replace(/[^a-zA-Z0-9_-]/g, '_');
 
@@ -2995,10 +3071,9 @@ export function createApiRouter() {
       };
     }
 
-    const paymentId =
-      provider !== 'dev_test' && sanitizedProviderPayId
-        ? `${prefixMap[provider]}_${sanitizedProviderPayId}`.slice(0, 120)
-        : generateId('pay');
+    const paymentId = sanitizedProviderPayId
+      ? `${prefixMap[provider]}_${sanitizedProviderPayId}`.slice(0, 120)
+      : generateId('pay');
 
     const existingPayment = await getDocByPath(`payments/${paymentId}`, idToken);
     if (existingPayment && existingPayment.status === 'captured') {
@@ -3310,6 +3385,7 @@ export function createApiRouter() {
     mode: 'production' | 'test';
     idToken?: string;
     allowPhysicalProvisioning: boolean;
+    testActorUid?: string;
   }) {
     const adminDb = getAdminDb();
     if (!adminDb) {
@@ -3328,13 +3404,17 @@ export function createApiRouter() {
       params.providerPaymentId.replace(/[^a-zA-Z0-9_-]/g, '_'),
       128
     );
-    const paymentId =
-      params.provider !== 'dev_test' && providerPaymentKey
+    const paymentId = params.provider === 'dev_test'
+      ? `tst_${sha256Hex(`carping-local-test-payment:v1\0${params.orderId}\0${params.providerPaymentId}`).slice(0, 40)}`
+      : providerPaymentKey
         ? `${prefixMap[params.provider]}_${providerPaymentKey}`.slice(0, 120)
         : generateId('pay');
     const orderRef = adminDb.doc(`orders/${params.orderId}`);
     const paymentRef = adminDb.doc(`payments/${paymentId}`);
     const claimRef = adminDb.doc(`paymentFulfilmentClaims/${paymentId}`);
+    const localTestAuditRef = params.provider === 'dev_test'
+      ? adminDb.doc(`auditLogs/local_test_payment_${sha256Hex(params.orderId).slice(0, 40)}`)
+      : null;
 
     return adminDb.runTransaction(async (transaction) => {
       const [orderSnap, paymentSnap, claimSnap] = await Promise.all([
@@ -3484,6 +3564,32 @@ export function createApiRouter() {
       const items = (order.items as Array<Record<string, unknown>>) || [];
       const firstItem = items[0] || {};
       const tagType = String(firstItem.tagType || 'digital');
+      if (params.provider === 'dev_test') {
+        const testPayment = order.localTestPayment as Record<string, unknown> | undefined;
+        const targetTag = targetTagSnap?.exists
+          ? targetTagSnap.data() as Record<string, unknown>
+          : null;
+        const targetVehicle = targetVehicleSnap?.exists
+          ? targetVehicleSnap.data() as Record<string, unknown>
+          : null;
+        if (
+          !params.testActorUid || params.testActorUid !== String(order.userId) ||
+          order.paymentGatewayMode !== 'sandbox' ||
+          testPayment?.kind !== 'carping-emulator-test-payment-v1' ||
+          testPayment?.synthetic !== true || testPayment?.createdByUid !== params.testActorUid ||
+          testPayment?.tagId !== targetTagId ||
+          tagType !== 'digital' || !targetTagId ||
+          params.orderId !== localTestOrderId(params.testActorUid, targetTagId) ||
+          params.providerOrderId !== localTestProviderOrderId(params.orderId) ||
+          params.providerPaymentId !== localTestProviderPaymentId(params.orderId) ||
+          !targetTag || !targetVehicle ||
+          targetVehicle.ownerId !== params.testActorUid ||
+          targetTag.vehicleId !== sanitizeText(targetVehicle.vehicleId, 128)
+        ) {
+          throw new Error('Local test payment order context is invalid.');
+        }
+        assertPendingLocalTestQr(targetTag, params.testActorUid, params.orderId);
+      }
       const totalTags = Math.min(
         Number(firstItem.tagCount || 1) * Number(firstItem.quantity || 1),
         10
@@ -3532,6 +3638,24 @@ export function createApiRouter() {
         status: 'reserved',
         createdAt: FieldValue.serverTimestamp(),
       });
+      if (localTestAuditRef && params.testActorUid) {
+        transaction.create(localTestAuditRef, {
+          auditId: localTestAuditRef.id,
+          actorId: params.testActorUid,
+          actorRole: 'owner',
+          action: 'LOCAL_TEST_PAYMENT_FULFILLED',
+          entityType: 'order',
+          entityId: params.orderId,
+          gatewayId: 'dev_test',
+          details: {
+            synthetic: true,
+            tagId: targetTagId,
+            paymentId,
+            mode: 'test',
+          },
+          timestamp: FieldValue.serverTimestamp(),
+        });
+      }
 
       let remainingToCreate = totalTags;
       if (tagType === 'digital' && targetTagId) {
@@ -3705,6 +3829,205 @@ export function createApiRouter() {
         paymentId,
         provisionedTags,
       };
+    });
+  }
+
+  // This route is registered only for the exact development demo-emulator
+  // runtime. It accepts only a tag ID; all order and synthetic payment identity
+  // values are generated server-side and fulfilled by fulfillPaidOrder above.
+  if (isLocalTestPaymentEnabled()) {
+    router.post('/local-test/payments/qr/:tagId', requireAuth, async (req: AuthedRequest, res: Response) => {
+      const user = req.user;
+      if (!user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      if (!user.emailVerified) {
+        res.status(403).json({ error: 'Verified email is required.' });
+        return;
+      }
+      const tagId = sanitizeText(req.params.tagId, 128);
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(tagId)) {
+        res.status(400).json({ error: 'Invalid QR tag identifier.' });
+        return;
+      }
+
+      try {
+        await assertLocalTestPaymentRuntime(getLocalTestPaymentRuntime(), user.uid);
+        const adminDb = getAdminDb();
+        if (!adminDb) throw new LocalTestPaymentError('LOCAL_TEST_PAYMENT_UNAVAILABLE');
+
+        const product = DEFAULT_PRODUCTS.find((item) => item.id === 'prod_digital_qr');
+        if (!product || product.tagType !== 'digital' || product.tagCount !== 1) {
+          throw new LocalTestPaymentError('LOCAL_TEST_PAYMENT_UNAVAILABLE');
+        }
+
+        const orderId = localTestOrderId(user.uid, tagId);
+        const providerOrderId = localTestProviderOrderId(orderId);
+        const providerPaymentId = localTestProviderPaymentId(orderId);
+        const tagRef = adminDb.doc(`qrTags/${tagId}`);
+        let vehiclePathRef: DocumentReference | null = null;
+        const orderRef = adminDb.doc(`orders/${orderId}`);
+        let preparedOrder: Record<string, unknown> | null = null;
+        let alreadyPaid = false;
+
+        await adminDb.runTransaction(async (transaction) => {
+          const tagSnapshot = await transaction.get(tagRef);
+          if (!tagSnapshot.exists) {
+            throw new LocalTestPaymentError('LOCAL_TEST_PAYMENT_TAG_UNAVAILABLE');
+          }
+          const tag = tagSnapshot.data() as Record<string, unknown>;
+          const vehicleId = typeof tag.vehicleId === 'string' ? tag.vehicleId : '';
+          if (vehicleId) vehiclePathRef = adminDb.doc(`vehicles/${vehicleId}`);
+          const [orderSnapshot, vehicleSnapshot] = await Promise.all([
+            transaction.get(orderRef),
+            vehiclePathRef
+              ? transaction.get(vehiclePathRef)
+              : Promise.resolve(null),
+          ]);
+          const existingOrder = orderSnapshot.exists
+            ? orderSnapshot.data() as Record<string, unknown>
+            : null;
+
+          if (
+            !vehicleSnapshot?.exists ||
+            (vehicleSnapshot.data() as Record<string, unknown>).ownerId !== user.uid
+          ) {
+            throw new LocalTestPaymentError('LOCAL_TEST_PAYMENT_TAG_UNAVAILABLE');
+          }
+
+          if (isCompletedLocalTestQr(
+            tag,
+            existingOrder,
+            user.uid,
+            orderId,
+            providerOrderId,
+            providerPaymentId,
+          )) {
+            alreadyPaid = true;
+            preparedOrder = existingOrder;
+            return;
+          }
+
+          assertPendingLocalTestQr(tag, user.uid, orderId);
+
+          if (existingOrder) {
+            const orderShipping = existingOrder.shippingDetails as Record<string, unknown> | undefined;
+            const testPayment = existingOrder.localTestPayment as Record<string, unknown> | undefined;
+            const orderItems = Array.isArray(existingOrder.items)
+              ? existingOrder.items as Array<Record<string, unknown>>
+              : [];
+            if (
+              existingOrder.orderId !== orderId || existingOrder.userId !== user.uid ||
+              existingOrder.paymentGatewayId !== 'dev_test' || existingOrder.selectedGateway !== 'dev_test' ||
+              existingOrder.paymentGatewayMode !== 'sandbox' ||
+              existingOrder.providerOrderId !== providerOrderId ||
+              existingOrder.totalAmount !== product.priceInr ||
+              existingOrder.paymentStatus !== 'pending' ||
+              orderShipping?.targetTagId !== tagId ||
+              testPayment?.kind !== 'carping-emulator-test-payment-v1' ||
+              testPayment?.synthetic !== true || testPayment?.createdByUid !== user.uid ||
+              testPayment?.tagId !== tagId || orderItems.length !== 1 ||
+              orderItems[0]?.productId !== product.id || orderItems[0]?.tagType !== 'digital' ||
+              orderItems[0]?.tagCount !== 1 || orderItems[0]?.quantity !== 1
+            ) {
+              throw new LocalTestPaymentError('LOCAL_TEST_PAYMENT_TAG_CONFLICT');
+            }
+            preparedOrder = existingOrder;
+            return;
+          }
+
+          const order = {
+            orderId,
+            invoiceNumber: `LTP-${sha256Hex(orderId).slice(0, 12).toUpperCase()}`,
+            userId: user.uid,
+            items: [{
+              productId: product.id,
+              tagType: product.tagType,
+              tagCount: product.tagCount,
+              quantity: 1,
+            }],
+            subtotal: product.priceInr,
+            shippingFee: 0,
+            discountAmount: 0,
+            totalAmount: product.priceInr,
+            currency: 'INR',
+            selectedGateway: 'dev_test',
+            paymentGatewayId: 'dev_test',
+            paymentGatewayMode: 'sandbox',
+            providerOrderId,
+            paymentStatus: 'pending',
+            fulfilmentStatus: 'pending',
+            shippingDetails: { targetTagId: tagId },
+            localTestPayment: {
+              kind: 'carping-emulator-test-payment-v1',
+              synthetic: true,
+              tagId,
+              createdByUid: user.uid,
+            },
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          };
+          transaction.create(orderRef, order);
+          preparedOrder = order;
+        });
+
+        if (alreadyPaid) {
+          res.json({
+            success: true,
+            alreadyPaid: true,
+            orderId,
+            tagId,
+            paymentStatus: 'paid',
+            status: 'active',
+          });
+          return;
+        }
+        if (!preparedOrder) throw new LocalTestPaymentError('LOCAL_TEST_PAYMENT_TAG_CONFLICT');
+
+        const fulfilment = await fulfillPaidOrder({
+          order: preparedOrder,
+          orderId,
+          provider: 'dev_test',
+          providerOrderId,
+          providerPaymentId,
+          mode: 'test',
+          allowPhysicalProvisioning: false,
+          testActorUid: user.uid,
+        });
+        res.json({
+          success: true,
+          alreadyPaid: fulfilment.alreadyPaid,
+          orderId,
+          tagId,
+          paymentStatus: 'paid',
+          status: 'active',
+          provider: 'dev_test',
+          synthetic: true,
+        });
+      } catch (error) {
+        if (error instanceof LocalTestPaymentError) {
+          const status = error.code === 'LOCAL_TEST_PAYMENT_AUTH_REQUIRED'
+            ? 401
+            : error.code === 'LOCAL_TEST_PAYMENT_TAG_UNAVAILABLE'
+              ? 404
+              : error.code === 'LOCAL_TEST_PAYMENT_TAG_CONFLICT'
+                ? 409
+                : 503;
+          res.status(status).json({
+            error: status === 404
+              ? 'QR tag unavailable.'
+              : status === 409
+                ? 'QR tag payment state conflicts with this local test request.'
+                : status === 401
+                  ? 'Authenticated verified owner required.'
+                  : 'Local emulator test payment is unavailable.',
+          });
+          return;
+        }
+        console.error('[CarPing local test payment]', safeErrorSummary(error));
+        res.status(500).json({ error: 'Local test payment could not be fulfilled.' });
+      }
     });
   }
 

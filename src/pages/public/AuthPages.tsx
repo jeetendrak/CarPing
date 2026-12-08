@@ -8,6 +8,8 @@ import { useLanguage } from '../../contexts/LanguageContext.tsx';
 import { db } from '../../services/firebase.ts';
 import { createDigitalTagDirect, isJsonResponse } from '../../services/tagFallback.ts';
 import { apiFetch } from '../../services/apiClient.ts';
+import { normalizeContactNumber } from '../../services/contactNumber.ts';
+import { defaultNotificationPreferences } from '../../services/notificationPreferences.ts';
 import type { LanguageCode, Vehicle, VehicleType } from '../../types/index.ts';
 
 function GoogleLogo({ className = 'h-5 w-5' }: { className?: string }) {
@@ -254,10 +256,7 @@ export function RegisterPage() {
 
   // Step 3
   const [prefs, setPrefs] = useState({
-    inAppAlerts: true,
-    emailAlerts: true,
-    smsAlerts: false,
-    whatsappAlerts: false,
+    ...defaultNotificationPreferences(),
     allowAnonymousMessages: true,
     allowMaskedCalls: false,
     enableEmergencyNotifications: true,
@@ -277,10 +276,16 @@ export function RegisterPage() {
       setError('Passwords do not match.');
       return;
     }
+    const normalizedPhone = normalizeContactNumber(phone);
+    if (normalizedPhone === null) {
+      setError('Enter a valid Indian or international phone number.');
+      return;
+    }
     setBusy(true);
     try {
       setLanguage(preferredLanguage);
-      await registerEmail({ fullName, email, phone, password, preferredLanguage });
+      setPhone(normalizedPhone);
+      await registerEmail({ fullName, email, phone: normalizedPhone, password, preferredLanguage });
       setStep(2);
     } catch (err) {
       setError(formatFirebaseAuthError(err, 'Registration failed'));
@@ -311,6 +316,10 @@ export function RegisterPage() {
     setError('');
     try {
       const uid = firebaseUser.uid;
+      const normalizedPhone = normalizeContactNumber(phone);
+      if (normalizedPhone === null) {
+        throw new Error('Enter a valid Indian or international phone number.');
+      }
       const vehicleId = `veh_${Date.now().toString(36)}`;
       if (firebaseUser.emailVerified) {
         const vehicleData: Vehicle = {
@@ -342,8 +351,10 @@ export function RegisterPage() {
           {
             userId: uid,
             email: firebaseUser.email || email,
-            phone,
-            whatsappNumber: phone,
+            phone: normalizedPhone,
+            whatsappNumber: '',
+            phoneVerificationStatus: 'unverified',
+            whatsappVerificationStatus: 'unverified',
             preferences: {
               inAppAlerts: prefs.inAppAlerts,
               emailAlerts: prefs.emailAlerts,

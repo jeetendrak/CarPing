@@ -6,20 +6,21 @@ This reference lists variable names and purposes only. Configure secret values i
 
 | Name | Purpose | Configuration scope |
 |---|---|---|
-| `VITE_CARPING_ENV` | Selects the staging or production Firebase client configuration. Staging builds require `staging`. | Vercel Preview / Production build environment |
-| `VITE_API_BASE_URL` | Selects the Express API origin used by the frontend. Staging requires the actual staging API origin and rejects the production CarPing API host. | Vercel Preview / Production build environment |
+| `VITE_CARPING_ENV` | Selects the staging or production Firebase client configuration. Staging builds require `staging`; production defaults to the production applet configuration. | Vercel Preview; optional for production builds |
+| `VITE_API_BASE_URL` | Selects the Express API origin used by the frontend. Staging requires the actual staging API origin and rejects the production CarPing API host. | Hostinger or Vercel build |
 
-For the `meta-webhook-staging` Vercel Preview deployment, configure both variables as Preview-only values. `VITE_API_BASE_URL` must be supplied from the actual Render staging service configuration; this repository intentionally does not invent that hostname. Preview builds fail unless the staging branch and staging variables are selected.
+For the `meta-webhook-staging` Vercel Preview deployment, configure both variables as Preview-only values. `VITE_API_BASE_URL` must be supplied from the actual Render staging service configuration; this repository intentionally does not invent that hostname. Preview builds fail unless the staging branch and staging variables are selected. The Hostinger production workflow uses the GitHub Actions `VITE_API_BASE_URL` variable when set and otherwise defaults to the production API origin.
 
 ## Server runtime variables
 
 | Name | Purpose | Configuration scope |
 |---|---|---|
 | `NODE_ENV` | Selects production server behavior on Render and disables Vite development middleware. | Render runtime |
+| `NODE_VERSION` | Pins the Render runtime to Node 24.12.0. | Render runtime |
 | `CARPING_ENV` | Explicitly selects and validates the server Firebase environment (`staging` or `production`); startup fails if absent or invalid. | Render runtime |
 | `PORT` | HTTP listen port; normally injected by the hosting platform. | Render runtime |
 | `APP_URL` | Canonical frontend origin used for return links and environment-specific CORS validation. | Render runtime |
-| `CORS_ALLOWED_ORIGINS` | Explicit comma-separated browser origins allowed to call the API. Staging requires HTTPS origins and must include `APP_URL`. | Render runtime |
+| `CORS_ALLOWED_ORIGINS` | Explicit comma-separated browser origins allowed to call the API. Development accepts loopback origins only; staging requires HTTPS origins and must include `APP_URL`. | Render/runtime/local development |
 | `CARPING_RATE_LIMIT_STORE` | Explicitly selects `local` or `redis`. Production startup requires `redis`; local development and temporary staging may explicitly use `local`. | Render runtime |
 | `REDIS_URL` | Redis/Valkey connection URL for shared rate-limit counters. Required when `CARPING_RATE_LIMIT_STORE=redis`; keep it in the hosting secret store and never log it. | Render secret store |
 
@@ -85,15 +86,23 @@ Payment settings are optional unless the corresponding gateway is enabled. Some 
 
 | Name | Purpose | Secret handling |
 |---|---|---|
-| `EMAIL_SMTP_URL` | SMTP connection configuration. | Secret |
+| `EMAIL_SMTP_URL` | SMTP connection configuration; email is sent only when this is configured. | Secret |
 | `EMAIL_FROM` | Email sender identity. | Non-secret configuration |
-| `WHATSAPP_API_TOKEN` | Reserved for a future WhatsApp Cloud API sender; outbound WhatsApp chat is currently unimplemented and reported unavailable. | Secret |
-| `WHATSAPP_PHONE_NUMBER_ID` | WhatsApp Business phone number identifier. | Non-secret identifier |
-| `SMS_PROVIDER_API_KEY` | SMS provider credential. | Secret |
-| `MASKED_CALLING_PROVIDER` | Masked calling provider selection. | Non-secret configuration |
-| `MASKED_CALLING_API_KEY` | Masked calling provider credential. | Secret |
-| `MASKED_CALLING_RELAY_NUMBER` | Configured masked-call relay number. | Non-secret identifier |
+| `META_WHATSAPP_MODE` | Must be `sandbox` to enable the Meta test sender in a non-production runtime. Keep unset until post-deployment sandbox authorization. | Non-secret configuration |
+| `WHATSAPP_API_TOKEN` | Meta Graph API sandbox credential. Do not configure before post-deployment sandbox testing; production runtimes reject outbound Meta sends. | Secret |
+| `WHATSAPP_PHONE_NUMBER_ID` | Meta sandbox sender ID; must also appear in the exact sender allowlist. | Non-secret identifier |
+| `META_WHATSAPP_SANDBOX_PHONE_NUMBER_IDS` | Comma-separated allowlist of verified Meta sandbox sender IDs. | Non-secret configuration |
+| `META_WHATSAPP_RECIPIENT_HMAC_SECRET` | Protects recipient references for the sandbox integration. | Secret |
+| `META_WHATSAPP_GRAPH_API_VERSION` | Versioned Meta Graph API path, such as `vN.N`. | Non-secret configuration |
+| `META_WHATSAPP_TEMPLATE_NAME` | Must match the approved sandbox template contract. | Non-secret configuration |
+| `META_WHATSAPP_TEMPLATE_LANGUAGE` | Language code for the approved sandbox template. | Non-secret configuration |
+| `SMS_PROVIDER_API_KEY` | No SMS delivery adapter is implemented; MSG91 is excluded. Do not configure. | Not used |
+| `MASKED_CALLING_PROVIDER` | No masked-calling delivery adapter is implemented; Exotel is excluded. Do not configure. | Not used |
+| `MASKED_CALLING_API_KEY` | No masked-calling delivery adapter is implemented; Exotel is excluded. Do not configure. | Not used |
+| `MASKED_CALLING_RELAY_NUMBER` | No masked-calling delivery adapter is implemented; Exotel is excluded. Do not configure. | Not used |
 | `GEMINI_API_KEY` | Reserved server-side AI credential; unused by current runtime paths unless a future feature enables it. | Secret; not currently required |
+
+Meta WhatsApp outbound delivery is deferred until after deployment and is sandbox-only. The production Render Blueprint does not configure Meta sender credentials or the sandbox mode switch. MSG91 SMS and Exotel masked calling remain excluded.
 
 ## Local emulator variables
 
@@ -120,7 +129,7 @@ These are used only by the existing GitHub Actions Hostinger workflow, not by Ve
 
 ## Firebase configuration files
 
-The public browser Firebase settings are stored in `firebase-applet-config.json` and `firebase-applet-config.staging.json`. Server staging selection is controlled by `CARPING_ENV`; browser staging selection is controlled by `VITE_CARPING_ENV` or Vite's staging build mode. Firestore rules and indexes are configured separately from environment variables. See `firebase.json` for deployment mappings and `firebase.emulator.json` for local emulator settings.
+The public browser Firebase settings are stored in `firebase-applet-config.json` and `firebase-applet-config.staging.json`. Production runtime and deployment use the named Firestore database `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b`. Staging uses `(default)` with the separate `firebase.staging.json` deployment mapping. Server staging selection is controlled by `CARPING_ENV`; browser staging selection is controlled by `VITE_CARPING_ENV` or Vite's staging build mode. Firestore rules and indexes are configured separately from environment variables. Use `firebase.json` for production deployment and `firebase.emulator.json` for local loopback emulators.
 
 ## Rate limiting operations
 

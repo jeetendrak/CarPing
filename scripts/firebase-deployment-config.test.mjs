@@ -6,8 +6,17 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('Firebase CLI deployment config maps staging default database rules and indexes', () => {
+test('Firebase CLI production config maps rules and indexes to the runtime named database', () => {
   const config = JSON.parse(readFileSync(path.join(ROOT, 'firebase.json'), 'utf8'));
+  assert.deepEqual(config.firestore, [{
+    database: 'ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b',
+    rules: 'firestore.rules',
+    indexes: 'firestore.indexes.json',
+  }]);
+});
+
+test('Firebase CLI staging config retains the default database mapping', () => {
+  const config = JSON.parse(readFileSync(path.join(ROOT, 'firebase.staging.json'), 'utf8'));
   assert.deepEqual(config.firestore, [{
     database: '(default)',
     rules: 'firestore.rules',

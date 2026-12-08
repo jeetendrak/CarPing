@@ -7,7 +7,10 @@ import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { playNotificationSound } from '../../services/notificationSound.ts';
 import { isJsonResponse, toEpochMillis } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
-import { createMessageIdempotencyKey } from '../../services/messageIdempotency.ts';
+import {
+  clearStoredMessageIdempotencyKey,
+  getStableMessageIdempotencyKey,
+} from '../../services/messageIdempotency.ts';
 import {
   disableVisitorConversationPush,
   disableVisitorDevicePush,
@@ -81,7 +84,6 @@ export function ConversationPage() {
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const nextCursorRef = useRef<string | undefined>(undefined);
   const nextCursorInitializedRef = useRef(false);
-  const pendingSendRef = useRef<{ text: string; key: string } | null>(null);
   const historyGenerationRef = useRef(0);
   const initialHistoryStartedAtRef = useRef(0);
   const secureTokenRef = useRef(secureToken);
@@ -360,7 +362,6 @@ export function ConversationPage() {
     setError(resetState.error);
     setDraft('');
     setSending(false);
-    pendingSendRef.current = null;
     setReplyBanner(null);
     if (replyBannerTimerRef.current) clearTimeout(replyBannerTimerRef.current);
     replyBannerTimerRef.current = null;
@@ -394,16 +395,14 @@ export function ConversationPage() {
     setError('');
     try {
       const text = draft.trim();
-      const attempt = pendingSendRef.current?.text === text
-        ? pendingSendRef.current
-        : { text, key: createMessageIdempotencyKey() };
-      pendingSendRef.current = attempt;
+      const idempotencyScope = `visitor-message:${secureToken}`;
+      const idempotencyKey = await getStableMessageIdempotencyKey(idempotencyScope, { message: text });
       const res = await apiFetch(
         `/api/conversation/${encodeURIComponent(secureToken)}/messages`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text, idempotencyKey: attempt.key }),
+          body: JSON.stringify({ message: text, idempotencyKey }),
         }
       );
       if (!isJsonResponse(res)) {
@@ -411,7 +410,7 @@ export function ConversationPage() {
       }
       const data = await parseJsonResponse<{ error?: string }>(res);
       if (!res.ok) throw new Error(data.error || 'Failed to send');
-      pendingSendRef.current = null;
+      await clearStoredMessageIdempotencyKey(idempotencyScope);
       setDraft('');
       await loadConversation(undefined, false, 'live');
     } catch (err) {
