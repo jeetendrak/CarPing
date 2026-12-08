@@ -27,17 +27,15 @@ import {
   queryCollectionEqual,
   type CommitWrite,
 } from '../repositories/firestoreBridge.ts';
+import { createPhysicalTagActivationRepositoryForAdminDb } from '../repositories/physicalTagActivationRepository.ts';
 import {
   createActivationPinCredentialHash,
   generateActivationPin,
   generateId,
   generateSecureToken,
-  hasActivationPinAttemptsRemaining,
-  isActivationCredentialPending,
   normalizePin,
   sanitizeText,
   sha256Hex,
-  verifyActivationPinHash,
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
 import { enforceRateLimits } from './rateLimitResponses.ts';
@@ -1666,7 +1664,8 @@ export function createApiRouter() {
       });
       return;
     }
-    if (!getAdminDb()) {
+    const adminDb = getAdminDb();
+    if (!adminDb) {
       res.status(503).json({
         error: 'Secure physical sticker activation requires the CarPing API with Firebase Admin SDK configured.',
       });
@@ -1700,165 +1699,67 @@ export function createApiRouter() {
         if (pub?.tagId) tagId = String(pub.tagId);
       }
 
-      const [tag, cred, vehicle] = await Promise.all([
-        getDocByPath(`qrTags/${tagId}`, idToken),
-        getDocByPath(`tagActivationCredentials/${tagId}`, idToken),
-        getDocByPath(`vehicles/${vehicleId}`, idToken),
-      ]);
+      const normalized = normalizePin(pinInput);
+      const result = await createPhysicalTagActivationRepositoryForAdminDb(adminDb).activate({
+        tagId,
+        vehicleId,
+        userId: user.uid,
+        activationPin: normalized,
+        auditId: generateId('aud'),
+        usedAt: new Date().toISOString(),
+        isBootstrappedAdmin:
+          user.emailVerified &&
+          user.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase(),
+      });
 
-      if (!tag || !cred) {
+      if (result.kind === 'not_found') {
         res.status(404).json({
           error: 'Physical sticker record or activation credential not found.',
         });
         return;
       }
-      if (!vehicle || (vehicle.ownerId !== user.uid && !(await isUserAdmin(user, idToken)))) {
+      if (result.kind === 'vehicle_not_owned') {
         res.status(403).json({ error: 'Selected vehicle does not belong to your account.' });
         return;
       }
-      if (tag.status !== 'pending_activation') {
+      if (result.kind === 'tag_not_pending') {
         res.status(400).json({
           error:
-            tag.status === 'active'
+            result.tagStatus === 'active'
               ? 'This sticker has already been activated and cannot be claimed again.'
-              : `This sticker cannot be activated (current status: ${tag.status}).`,
+              : `This sticker cannot be activated (current status: ${result.tagStatus}).`,
         });
         return;
       }
-      if (!isActivationCredentialPending(cred.status)) {
+      if (result.kind === 'credential_not_pending') {
         res.status(400).json({
-          error: `Activation PIN is ${cred.status} and cannot be reused.`,
+          error: `Activation PIN is ${result.credentialStatus} and cannot be reused.`,
         });
         return;
       }
-
-      const attempts = Number(cred.failedAttempts || 0);
-      if (!hasActivationPinAttemptsRemaining(attempts)) {
+      if (result.kind === 'locked') {
         res.status(423).json({
           error:
             'This sticker has been locked due to repeated invalid PIN attempts. Please request a replacement activation credential.',
         });
         return;
       }
-
-      const normalized = normalizePin(pinInput);
-      if (normalized.length < 8) {
+      if (result.kind === 'invalid_pin_length') {
         res.status(400).json({ error: 'Please enter the full 12-character activation PIN.' });
         return;
       }
-
-      const pinHashVersion =
-        cred.pinHashVersion === undefined ? 1 : cred.pinHashVersion;
-      if (pinHashVersion !== 1 && pinHashVersion !== 2) {
+      if (result.kind === 'unsupported_pin_hash_version') {
         res.status(500).json({
           error: 'Activation credential has an unsupported PIN hash version.',
         });
         return;
       }
-
-      const pinMatches = verifyActivationPinHash(
-        normalized,
-        String(cred.pinSalt),
-        String(cred.activationPinHash),
-        pinHashVersion
-      );
-
-      if (!pinMatches) {
-        const nextAttempts = attempts + 1;
-        await commitWrites(
-          [
-            {
-              docPath: `tagActivationCredentials/${tagId}`,
-              data: {
-                failedAttempts: nextAttempts,
-                updatedAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-              mergeFields: ['failedAttempts', 'updatedAt'],
-            },
-          ],
-          idToken
-        );
+      if (result.kind === 'incorrect_pin') {
         res.status(400).json({
-          error: `Incorrect activation PIN. ${Math.max(0, 5 - nextAttempts)} attempt(s) remaining before lockout.`,
+          error: `Incorrect activation PIN. ${result.remainingAttempts} attempt(s) remaining before lockout.`,
         });
         return;
       }
-
-      // Valid PIN -> consume PIN atomically and bind tag to authenticated user & vehicle
-      const pubSettings = (vehicle.publicDisplaySettings as Record<string, unknown>) || {};
-      const auditId = generateId('aud');
-      await commitWrites(
-        [
-          {
-            docPath: `tagActivationCredentials/${tagId}`,
-            data: {
-              status: 'used',
-              usedBy: user.uid,
-              usedAt: new Date().toISOString(),
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-            mergeFields: ['status', 'usedBy', 'usedAt', 'updatedAt'],
-          },
-          {
-            docPath: `qrTags/${tagId}`,
-            data: {
-              status: 'active',
-              ownerId: user.uid,
-              vehicleId,
-              activatedAt: SERVER_TIMESTAMP_SENTINEL,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-            mergeFields: ['status', 'ownerId', 'vehicleId', 'activatedAt', 'updatedAt'],
-          },
-          {
-            docPath: `publicTagIndex/${String(tag.publicTokenHash)}`,
-            data: {
-              publicTokenHash: String(tag.publicTokenHash),
-              tagId,
-              vehicleId,
-              ...(vehicle.organizationId
-                ? { organizationId: String(vehicle.organizationId) }
-                : {}),
-              vehicleType: String(vehicle.vehicleType || 'car'),
-              brand: String(vehicle.brand || ''),
-              model: String(vehicle.model || ''),
-              colour: String(vehicle.colour || ''),
-              publicDescription: String(vehicle.description || ''),
-              status: 'active',
-              allowAnonymousMessages: pubSettings.allowAnonymousMessages !== false,
-              allowMaskedCalls: pubSettings.allowMaskedCalls === true,
-              allowEmergency: pubSettings.allowEmergency !== false,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-          },
-          {
-            docPath: `tagRouting/${tagId}`,
-            data: {
-              tagId,
-              ownerId: user.uid,
-              vehicleId,
-              ...(vehicle.organizationId
-                ? { organizationId: String(vehicle.organizationId) }
-                : {}),
-              status: 'active',
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-          },
-          {
-            docPath: `auditLogs/${auditId}`,
-            data: {
-              auditId,
-              actorId: user.uid,
-              action: 'PHYSICAL_TAG_ACTIVATED',
-              entityType: 'qrTag',
-              entityId: tagId,
-              details: { vehicleId },
-              timestamp: SERVER_TIMESTAMP_SENTINEL,
-            },
-          },
-        ],
-        idToken
-      );
 
       res.json({
         success: true,
