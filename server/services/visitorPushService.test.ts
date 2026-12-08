@@ -27,10 +27,13 @@ const encryptionKey = Buffer.alloc(32, 9);
 function configuredEnvironment() {
   const ecdh = crypto.createECDH('prime256v1');
   ecdh.generateKeys();
+  const privateKey = ecdh.getPrivateKey();
+  const fixedWidthPrivateKey = Buffer.alloc(32);
+  privateKey.copy(fixedWidthPrivateKey, fixedWidthPrivateKey.length - privateKey.length);
   return {
     VISITOR_PUSH_ENABLED: 'true',
     WEB_PUSH_VAPID_PUBLIC_KEY: ecdh.getPublicKey().toString('base64url'),
-    WEB_PUSH_VAPID_PRIVATE_KEY: ecdh.getPrivateKey().toString('base64url'),
+    WEB_PUSH_VAPID_PRIVATE_KEY: fixedWidthPrivateKey.toString('base64url'),
     WEB_PUSH_VAPID_SUBJECT: 'mailto:push-test@example.test',
     WEB_PUSH_SUBSCRIPTION_ENCRYPTION_KEY: encryptionKey.toString('base64url'),
   };
