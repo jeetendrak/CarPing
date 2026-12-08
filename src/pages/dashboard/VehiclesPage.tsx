@@ -38,6 +38,17 @@ import { DigitalQrPayModal } from '../../components/PaymentGatewayCheckout.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import type { OrderRecord, QrTag, Vehicle, VehicleType } from '../../types/index.ts';
 
+const physicalTagStatusLabels: Record<QrTag['status'], string> = {
+  reserved: 'Reserved',
+  pending_activation: 'Pending Activation',
+  active: 'Active',
+  temporarily_disabled: 'Paused',
+  suspended: 'Suspended',
+  lost: 'Lost',
+  revoked: 'Revoked',
+  transferred: 'Transferred',
+};
+
 export function VehiclesPage() {
   const { firebaseUser, profile, getIdToken } = useAuth();
   const { isEnabled } = useFeatureFlags();
@@ -518,6 +529,11 @@ export function VehiclesPage() {
               const vehicleTags = tags.filter(
                 (t) => t.vehicleId === v.vehicleId && t.status !== 'revoked'
               );
+              const physicalTags = tags.filter(
+                (t) =>
+                  t.vehicleId === v.vehicleId &&
+                  (t.tagType === 'physical_car' || t.tagType === 'physical_bike')
+              );
               const digitalTag = vehicleTags.find((t) => t.tagType === 'digital');
               const digitalPaid = digitalTag ? entitlement.isTagPaid(digitalTag) : false;
               const activeLinkedTags = vehicleTags.length;
@@ -592,6 +608,51 @@ export function VehiclesPage() {
                         <p className="mt-1 text-[11px] opacity-85">
                           QR Generated: {formatTimestampDisplay(digitalTag.createdAt)}
                         </p>
+                      </div>
+                    )}
+
+                    {physicalTags.length > 0 && (
+                      <div className="mt-3 space-y-2" aria-label="Physical tags">
+                        {physicalTags.map((tag) => (
+                          <div
+                            key={tag.tagId}
+                            className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <p className="font-semibold text-[#0B1D33]">
+                                  {tag.tagType === 'physical_car'
+                                    ? 'Physical Car Tag'
+                                    : 'Physical Bike Tag'}
+                                </p>
+                                <p className="mt-1 break-all font-mono-tabular text-[11px] text-[#64748B]">
+                                  {tag.tagId}
+                                </p>
+                              </div>
+                              <span
+                                className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                                  tag.status === 'active'
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                    : tag.status === 'revoked' ||
+                                        tag.status === 'lost' ||
+                                        tag.status === 'suspended'
+                                      ? 'border-red-200 bg-red-50 text-red-800'
+                                      : tag.status === 'pending_activation'
+                                        ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                        : 'border-slate-200 bg-slate-50 text-[#0B1D33]'
+                                }`}
+                              >
+                                {physicalTagStatusLabels[tag.status]}
+                              </span>
+                            </div>
+                            {Boolean(tag.activatedAt) && (
+                              <p className="mt-2 flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                                <Clock className="h-3 w-3" />
+                                Activated: {formatTimestampDisplay(tag.activatedAt)}
+                              </p>
+                            )}
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
