@@ -216,7 +216,14 @@ export function resolveActiveGateway(params: {
 }): ActiveGatewayResolution {
   const explicit = params.configuredActiveGatewayId;
   if (typeof explicit === 'string' && explicit in PAYMENT_GATEWAY_META) {
-    return { status: 'resolved', gatewayId: explicit as PaymentGatewayId };
+    const explicitId = explicit as PaymentGatewayId;
+    if (
+      params.gatewayEntries &&
+      params.gatewayEntries[explicitId]?.enabled !== true
+    ) {
+      return { status: 'none' };
+    }
+    return { status: 'resolved', gatewayId: explicitId };
   }
 
   const enabledIds = (Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]).filter(
@@ -542,10 +549,17 @@ export async function resolveRuntimeActiveGateway(
       secretDoc?.activeGatewayId ||
       publicDoc?.activeGatewayId ||
       undefined;
-    return resolveActiveGateway({
+    const resolution = resolveActiveGateway({
       configuredActiveGatewayId: explicit,
       gatewayEntries: runtime,
     });
+    if (
+      resolution.status === 'resolved' &&
+      !isGatewayConfigured(runtime[resolution.gatewayId])
+    ) {
+      return { status: 'none' };
+    }
+    return resolution;
   } catch {
     return { status: 'none' };
   }
