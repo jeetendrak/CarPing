@@ -1,4 +1,4 @@
-name: Deploy CarPing Frontend to Hostinger
+name: Prepare CarPing Hostinger Deployment PR
 
 on:
   push:
@@ -8,46 +8,32 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
-  group: deploy-frontend-hostinger
+  group: prepare-hostinger-deployment
   cancel-in-progress: false
 
 jobs:
   build-frontend:
-    name: Build Static Frontend & Publish hostinger-deploy Branch
+    name: Build, verify, and open Hostinger deployment PR
     runs-on: ubuntu-latest
-    outputs:
-      sftp_ready: ${{ steps.check_sftp.outputs.ready }}
     steps:
-      - name: Checkout repository
+      - name: Checkout source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - name: Check optional SFTP secrets
-        id: check_sftp
-        env:
-          HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
-          HOSTINGER_SFTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
-          HOSTINGER_DEPLOY_PATH: ${{ secrets.HOSTINGER_DEPLOY_PATH }}
-          HOSTINGER_SFTP_KNOWN_HOSTS: ${{ secrets.HOSTINGER_SFTP_KNOWN_HOSTS }}
-          HAS_PRIVATE_KEY: ${{ secrets.HOSTINGER_SFTP_PRIVATE_KEY != '' }}
-          HAS_PASSWORD: ${{ secrets.HOSTINGER_SFTP_PASSWORD != '' }}
-        run: |
-          if [[ -n "${HOSTINGER_SFTP_HOST:-}" && -n "${HOSTINGER_SFTP_USER:-}" && -n "${HOSTINGER_DEPLOY_PATH:-}" && -n "${HOSTINGER_SFTP_KNOWN_HOSTS:-}" ]] && [[ "$HAS_PRIVATE_KEY" == "true" || "$HAS_PASSWORD" == "true" ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          fi
+        with:
+          ref: main
 
       - name: Resolve API Origin
         id: resolve_api
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
         run: |
+          set -euo pipefail
           API_URL="${VITE_API_BASE_URL:-https://api.carping.learncraft.in}"
           API_URL="${API_URL%/}"
           if [[ ! "$API_URL" =~ ^https://[^/]+$ ]]; then
-            echo "::error::VITE_API_BASE_URL must be an HTTPS origin without trailing slash or /api path (e.g. https://api.carping.learncraft.in)."
+            echo "::error::VITE_API_BASE_URL must be an HTTPS origin without trailing slash or /api path."
             exit 1
           fi
           echo "api_url=$API_URL" >> "$GITHUB_OUTPUT"
@@ -70,7 +56,7 @@ jobs:
           VITE_API_BASE_URL: ${{ steps.resolve_api.outputs.api_url }}
         run: npm run build
 
-      - name: Clean workspace-only chat attachments & verify build hygiene
+      - name: Verify build hygiene
         run: |
           set -euo pipefail
           rm -rf dist/assets/aistudio
@@ -78,7 +64,6 @@ jobs:
           test -f dist/.htaccess
           ls dist/assets/*.jpg >/dev/null 2>&1 || { echo "::error::Bundled HomePage JPEG assets missing from dist/assets!"; exit 1; }
 
-          # Ensure zero backend files or secrets exist inside dist/
           if find dist -maxdepth 3 \( -name ".env*" -o -name "*service*account*" -o -name "server.ts" -o -name "*.pem" -o -name "*.key" \) | grep -q .; then
             echo "::error::Sensitive or server-only file detected inside dist/!"
             exit 1
@@ -89,113 +74,52 @@ jobs:
             exit 1
           fi
 
-      - name: Publish built dist/ to hostinger-deploy branch (Zero-Secret Git Auto-Deploy)
+      - name: Checkout current Hostinger deployment branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: hostinger-deploy
+          path: hostinger-output
+
+      - name: Prepare deployment branch and open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          STAGE_DIR="$RUNNER_TEMP/hostinger_deploy"
-          rm -rf "$STAGE_DIR"
-          mkdir -p "$STAGE_DIR"
-          cp -a dist/. "$STAGE_DIR/"
-          # Prevent Hostinger or Jekyll from hiding dotfiles (.htaccess)
-          touch "$STAGE_DIR/.nojekyll"
+          DEPLOY_DIR="$GITHUB_WORKSPACE/hostinger-output"
+          DEPLOY_BRANCH="deploy/hostinger-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-          cd "$STAGE_DIR"
-          git init -b hostinger-deploy
+          cd "$DEPLOY_DIR"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$DEPLOY_BRANCH"
+
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
+          cp -a "$GITHUB_WORKSPACE/dist/." .
+          touch .nojekyll
+          test -f index.html
+          test -f .htaccess
+
           git add -A
-          git commit -m "Deploy built CarPing static frontend ($(date -u +'%Y-%m-%d %H:%M:%S UTC'))"
-          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-          git push --force origin hostinger-deploy
-
-      - name: Upload built dist artifact for optional SFTP job
-        if: steps.check_sftp.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: carping-dist
-          path: dist/
-          include-hidden-files: true
-          retention-days: 1
-
-  deploy-sftp:
-    name: Upload dist/ to Hostinger via SFTP (Optional Direct Push)
-    needs: build-frontend
-    if: needs.build-frontend.outputs.sftp_ready == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download built dist artifact
-        uses: actions/download-artifact@95815c38cf2ff2164869cbab79b96d2f4b2bc234 # v4.2.1
-        with:
-          name: carping-dist
-          path: dist
-
-      - name: Protect WordPress root & upload via strict SFTP
-        env:
-          HOSTINGER_SFTP_HOST: ${{ secrets.HOSTINGER_SFTP_HOST }}
-          HOSTINGER_SFTP_PORT: ${{ vars.HOSTINGER_SFTP_PORT || '65002' }}
-          HOSTINGER_SFTP_USER: ${{ secrets.HOSTINGER_SFTP_USER }}
-          HOSTINGER_DEPLOY_PATH: ${{ secrets.HOSTINGER_DEPLOY_PATH }}
-          HOSTINGER_SFTP_KNOWN_HOSTS: ${{ secrets.HOSTINGER_SFTP_KNOWN_HOSTS }}
-          HOSTINGER_SFTP_PRIVATE_KEY: ${{ secrets.HOSTINGER_SFTP_PRIVATE_KEY }}
-          HOSTINGER_SFTP_PASSWORD: ${{ secrets.HOSTINGER_SFTP_PASSWORD }}
-        run: |
-          set -euo pipefail
-
-          DEPLOY_PATH_CLEAN="${HOSTINGER_DEPLOY_PATH%/}"
-          if [[ -z "$DEPLOY_PATH_CLEAN" || "$DEPLOY_PATH_CLEAN" == "/" || "$DEPLOY_PATH_CLEAN" == "." || "$DEPLOY_PATH_CLEAN" == "~" ]]; then
-            echo "::error::Refusing to deploy to root directory ('$HOSTINGER_DEPLOY_PATH')."
-            exit 1
-          fi
-          if [[ "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html$ ]]; then
-            echo "::error::Refusing to deploy to WordPress root '$HOSTINGER_DEPLOY_PATH'. Set HOSTINGER_DEPLOY_PATH to public_html/carping."
-            exit 1
-          fi
-          if [[ ! "$DEPLOY_PATH_CLEAN" =~ (^|/)public_html/.+ ]]; then
-            echo "::error::HOSTINGER_DEPLOY_PATH ('$HOSTINGER_DEPLOY_PATH') must target a CarPing subdirectory under public_html."
-            exit 1
+          if git diff --cached --quiet; then
+            echo "Built frontend is identical to hostinger-deploy; no PR is required."
+            exit 0
           fi
 
-          mkdir -p "$HOME/.ssh"
-          chmod 700 "$HOME/.ssh"
-          printf '%s\n' "$HOSTINGER_SFTP_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/known_hosts"
+          git commit -m "Prepare CarPing frontend deployment from $SOURCE_SHA"
+          git push origin "HEAD:refs/heads/$DEPLOY_BRANCH"
 
-          SFTP_OPTS=(
-            -P "$HOSTINGER_SFTP_PORT"
-            -o StrictHostKeyChecking=yes
-            -o "UserKnownHostsFile=$HOME/.ssh/known_hosts"
-            -o BatchMode=yes
-          )
+          gh pr create \
+            --repo "$GH_REPO" \
+            --base hostinger-deploy \
+            --head "$DEPLOY_BRANCH" \
+            --title "Deploy CarPing frontend ($GITHUB_RUN_NUMBER)" \
+            --body "## Automated frontend deployment
 
-          {
-            echo "-mkdir $DEPLOY_PATH_CLEAN"
-            echo "cd $DEPLOY_PATH_CLEAN"
-            (
-              cd dist
-              find . -mindepth 1 -type d | sed 's|^\./||' | sort | while IFS= read -r dir; do
-                echo "-mkdir \"$dir\""
-              done
-              find . -type f | sed 's|^\./||' | sort | while IFS= read -r file; do
-                echo "put \"$PWD/$file\" \"$file\""
-              done
-            )
-          } > "$RUNNER_TEMP/sftp_batch.txt"
+          - Source commit: $SOURCE_SHA
+          - Build and TypeScript checks completed in GitHub Actions.
+          - Static bundle hygiene checks passed.
+          - This PR updates only generated frontend files on the protected deployment branch.
 
-          if [[ -n "${HOSTINGER_SFTP_PRIVATE_KEY:-}" ]]; then
-            KEY_FILE="$RUNNER_TEMP/hostinger_sftp_key"
-            printf '%s\n' "$HOSTINGER_SFTP_PRIVATE_KEY" > "$KEY_FILE"
-            chmod 600 "$KEY_FILE"
-            SFTP_OPTS+=(-i "$KEY_FILE" -o IdentitiesOnly=yes)
-            sftp "${SFTP_OPTS[@]}" -b "$RUNNER_TEMP/sftp_batch.txt" "${HOSTINGER_SFTP_USER}@${HOSTINGER_SFTP_HOST}"
-            rm -f "$KEY_FILE"
-          else
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq sshpass
-            export SSHPASS="$HOSTINGER_SFTP_PASSWORD"
-            sshpass -e sftp \
-              -P "$HOSTINGER_SFTP_PORT" \
-              -o StrictHostKeyChecking=yes \
-              -o "UserKnownHostsFile=$HOME/.ssh/known_hosts" \
-              -b "$RUNNER_TEMP/sftp_batch.txt" \
-              "${HOSTINGER_SFTP_USER}@${HOSTINGER_SFTP_HOST}"
-          fi
+          **Production deployment occurs only after this PR is reviewed and merged.**"
