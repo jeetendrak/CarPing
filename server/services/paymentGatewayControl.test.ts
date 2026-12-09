@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   isGatewayConfigured,
+  assertActiveGatewaySelectable,
   resolveActiveGateway,
   maskSecret,
   createCredentialVersionId,
@@ -73,6 +74,26 @@ test('a single legacy enabled gateway is migrated deterministically', () => {
     },
   });
   assert.deepEqual(result, { status: 'resolved', gatewayId: 'cashfree' });
+});
+
+test('active gateway must be enabled and configured', () => {
+  const gateways = {
+    razorpay: entry('razorpay', { enabled: true }),
+    cashfree: entry('cashfree', { enabled: false }),
+    easebuzz: entry('easebuzz', { enabled: true, primaryId: '', secretKey: '' }),
+    google_upi: entry('google_upi', { enabled: true }),
+  };
+
+  assert.doesNotThrow(() => assertActiveGatewaySelectable('razorpay', gateways));
+  assert.throws(
+    () => assertActiveGatewaySelectable('cashfree', gateways),
+    /must be enabled before it can be selected/
+  );
+  assert.throws(
+    () => assertActiveGatewaySelectable('easebuzz', gateways),
+    /does not have valid credentials configured/
+  );
+  assert.doesNotThrow(() => assertActiveGatewaySelectable(undefined, gateways));
 });
 
 test('gateway credential readiness is provider-specific', () => {
