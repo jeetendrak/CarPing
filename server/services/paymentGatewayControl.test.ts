@@ -42,6 +42,23 @@ test('accepts exactly one explicit active gateway', () => {
   assert.deepEqual(result, { status: 'resolved', gatewayId: 'razorpay' });
 });
 
+test('explicit active gateway must still be enabled', () => {
+  assert.deepEqual(
+    resolveActiveGateway({
+      configuredActiveGatewayId: 'razorpay',
+      gatewayEntries: { razorpay: { enabled: false } },
+    }),
+    { status: 'none' }
+  );
+  assert.deepEqual(
+    resolveActiveGateway({
+      configuredActiveGatewayId: 'razorpay',
+      gatewayEntries: { razorpay: { enabled: true } },
+    }),
+    { status: 'resolved', gatewayId: 'razorpay' }
+  );
+});
+
 test('rejects ambiguous legacy enabled gateway configuration', () => {
   const result = resolveActiveGateway({
     gatewayEntries: {
