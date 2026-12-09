@@ -120,6 +120,6 @@ jobs:
           - Source commit: $SOURCE_SHA
           - Build and TypeScript checks completed in GitHub Actions.
           - Static bundle hygiene checks passed.
-          - This PR updates only the generated frontend files on `hostinger-deploy`.
+          - This PR updates only generated frontend files on the protected deployment branch.
 
           **Production deployment occurs only after this PR is reviewed and merged.**"
