@@ -135,6 +135,8 @@ export interface ConversationRecord {
   updatedAt?: unknown;
 }
 
+export type MessageSenderType = 'visitor' | 'owner' | 'system';
+
 export interface MessageRecord {
   messageId: string;
   conversationId: string;
