@@ -2,9 +2,12 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
+import { createViteDeploymentDefines } from './src/services/environmentProtection.ts';
 
 export default defineConfig(() => {
   return {
+    // Embed only a build classification and its known environment name.
+    define: createViteDeploymentDefines(process.env),
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

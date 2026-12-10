@@ -21,3 +21,7 @@ services:
         sync: false
       - key: CARPING_PIN_PEPPER
         sync: false
+      - key: META_WHATSAPP_WEBHOOK_VERIFY_TOKEN
+        sync: false
+      - key: META_WHATSAPP_APP_SECRET
+        sync: false

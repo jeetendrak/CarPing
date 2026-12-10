@@ -1,3 +1,13 @@
+import { initializeProtectedApiClient } from './environmentProtection.ts';
+
+declare const __CARPING_VERCEL_BUILD__: boolean;
+declare const __CARPING_VERCEL_ENV__: string;
+
+const VERCEL_BUILD =
+  typeof __CARPING_VERCEL_BUILD__ !== 'undefined' && __CARPING_VERCEL_BUILD__;
+const VERCEL_ENV = typeof __CARPING_VERCEL_ENV__ !== 'undefined' ? __CARPING_VERCEL_ENV__ : '';
+const CARPING_ENV =
+  typeof import.meta !== 'undefined' ? String(import.meta.env?.VITE_CARPING_ENV || '') : '';
 const RAW_CONFIGURED_API_BASE =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
     ? String(import.meta.env.VITE_API_BASE_URL)
@@ -27,6 +37,16 @@ const IS_STAGING =
 const RESOLVED_API_ORIGIN = normalizeApiBaseUrl(RAW_CONFIGURED_API_BASE);
 
 const DEFAULT_PRODUCTION_API_ORIGIN = 'https://api.carping.learncraft.in';
+
+initializeProtectedApiClient(
+  {
+    vercelBuild: VERCEL_BUILD,
+    vercelEnv: VERCEL_ENV,
+    carpingEnv: CARPING_ENV,
+    apiBaseUrl: RAW_CONFIGURED_API_BASE,
+  },
+  () => undefined
+);
 
 if (IS_STAGING) {
   if (!RESOLVED_API_ORIGIN) {

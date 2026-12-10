@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export const LEGACY_ACTIVATION_PIN_PEPPER =
+const LEGACY_ACTIVATION_PIN_PEPPER =
   'carping-default-dev-pepper-change-in-production-32b';
 
 export type ActivationPinHashVersion = 1 | 2;
@@ -12,8 +12,8 @@ export class ActivationPinPepperConfigurationError extends Error {
   }
 }
 
-function getConfiguredPinPepper(): string | undefined {
-  const pepper = process.env.CARPING_PIN_PEPPER;
+function getConfiguredPinPepper(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const pepper = env.CARPING_PIN_PEPPER;
   if (!pepper) return undefined;
   if (Buffer.byteLength(pepper, 'utf8') < 32) {
     throw new ActivationPinPepperConfigurationError();
@@ -21,8 +21,13 @@ function getConfiguredPinPepper(): string | undefined {
   return pepper;
 }
 
-export function validateActivationPinPepperConfiguration(): void {
-  getConfiguredPinPepper();
+export function validateActivationPinPepperConfiguration(
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const pepper = getConfiguredPinPepper(env);
+  if (env.NODE_ENV === 'production' && !pepper) {
+    throw new ActivationPinPepperConfigurationError();
+  }
 }
 
 export function isUsingDefaultPinPepper(): boolean {
@@ -59,8 +64,11 @@ export function normalizePin(pinInput: string): string {
   return pinInput.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 }
 
-export function getActivationPinHashVersion(): ActivationPinHashVersion {
-  return getConfiguredPinPepper() ? 2 : 1;
+export function getActivationPinHashVersion(
+  env: NodeJS.ProcessEnv = process.env
+): ActivationPinHashVersion {
+  validateActivationPinPepperConfiguration(env);
+  return getConfiguredPinPepper(env) ? 2 : 1;
 }
 
 function getPinPepper(version: ActivationPinHashVersion): string {
@@ -77,6 +85,17 @@ export function hashActivationPin(
   pin: string,
   salt: string,
   version: ActivationPinHashVersion = getActivationPinHashVersion()
+): string {
+  if (process.env.NODE_ENV === 'production' && version === 1) {
+    throw new Error('Legacy PIN hash version is verification-only in production.');
+  }
+  return hashActivationPinVersion(pin, salt, version);
+}
+
+function hashActivationPinVersion(
+  pin: string,
+  salt: string,
+  version: ActivationPinHashVersion
 ): string {
   const normalized = normalizePin(pin);
   return crypto
@@ -102,7 +121,7 @@ export function verifyActivationPinHash(
   expectedHash: string,
   version: ActivationPinHashVersion = 1
 ): boolean {
-  const actualHash = hashActivationPin(pin, salt, version);
+  const actualHash = hashActivationPinVersion(pin, salt, version);
   const a = Buffer.from(actualHash, 'hex');
   const b = Buffer.from(expectedHash, 'hex');
   if (a.length !== b.length) return false;

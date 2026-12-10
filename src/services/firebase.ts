@@ -1,5 +1,5 @@
 
-import { initializeApp } from 'firebase/app';
+import { initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
   connectAuthEmulator,
   getAuth,
@@ -13,6 +13,10 @@ import {
 } from 'firebase/firestore';
 import productionFirebaseConfig from '../../firebase-applet-config.json';
 import stagingFirebaseConfig from '../../firebase-applet-config.staging.json';
+import { initializeProtectedFirebase } from './environmentProtection.ts';
+
+declare const __CARPING_VERCEL_BUILD__: boolean;
+declare const __CARPING_VERCEL_ENV__: string;
 
 // Vite defines import.meta.env in the browser build.
 // Node.js test execution through tsx may not provide it.
@@ -22,6 +26,7 @@ const viteEnv = (
       DEV?: boolean;
       MODE?: string;
       VITE_CARPING_ENV?: string;
+      VITE_API_BASE_URL?: string;
       VITE_USE_FIRESTORE_EMULATOR?: string;
       VITE_USE_FIREBASE_AUTH_EMULATOR?: string;
     };
@@ -34,6 +39,10 @@ const isStagingBuild =
   viteEnv?.MODE === 'staging' ||
   viteEnv?.VITE_CARPING_ENV === 'staging';
 
+const selectedFirebaseConfig = isStagingBuild
+  ? stagingFirebaseConfig
+  : productionFirebaseConfig;
+
 if (
   isStagingBuild &&
   stagingFirebaseConfig.projectId !== 'carping-staging'
@@ -43,11 +52,19 @@ if (
   );
 }
 
-const firebaseConfig = isStagingBuild
-  ? stagingFirebaseConfig
-  : productionFirebaseConfig;
-
-const app = initializeApp(firebaseConfig);
+const firebaseConfig = selectedFirebaseConfig;
+const app = initializeProtectedFirebase(
+  {
+    vercelBuild:
+      typeof __CARPING_VERCEL_BUILD__ !== 'undefined' && __CARPING_VERCEL_BUILD__,
+    vercelEnv:
+      typeof __CARPING_VERCEL_ENV__ !== 'undefined' ? __CARPING_VERCEL_ENV__ : '',
+    carpingEnv: viteEnv?.VITE_CARPING_ENV,
+    apiBaseUrl: viteEnv?.VITE_API_BASE_URL,
+    firebaseConfig,
+  },
+  (validatedConfig) => initializeApp(validatedConfig as FirebaseOptions)
+);
 
 const useLocalFirestoreEmulator =
   viteEnv?.DEV === true &&
