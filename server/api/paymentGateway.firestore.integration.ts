@@ -1725,9 +1725,22 @@ test('HTTP masked call requires a matching alert and stores only a simulated ide
   })));
   assert.equal(first.status, 200);
   assert.equal(second.status, 200);
-  const firstBody = await first.json() as { status?: string; consentVerification?: string; message?: string };
-  assert.equal(firstBody.status, 'simulated');
-  assert.match((await second.json() as { message?: string }).message || '', /already recorded/i);
+  const responseBodies = await Promise.all([first.json(), second.json()]) as Array<{
+    status?: string;
+    consentVerification?: string;
+    message?: string;
+  }>;
+  const newlyRecorded = responseBodies.filter((result) =>
+    result.status === 'simulated' && /Mock masked call recorded;/i.test(result.message || '')
+  );
+  const alreadyRecorded = responseBodies.filter((result) =>
+    result.status === 'simulated' && /already recorded/i.test(result.message || '')
+  );
+  assert.equal(newlyRecorded.length, 1, 'exactly one concurrent request must create the mock record');
+  assert.equal(alreadyRecorded.length, 1, 'exactly one concurrent request must receive the duplicate response');
+  const firstBody = responseBodies[0];
+  assert.equal(firstBody.consentVerification, 'required');
+  assert.match(firstBody.message || '', /consent is unverified/i);
   const id = notificationIdFor('exotel', alertId, 'masked_call');
   const saved = await db.doc(`notifications/${id}`).get();
   assert.equal(saved.get('executionMode'), 'mock');
