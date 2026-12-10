@@ -5,12 +5,12 @@ services:
     plan: free
     branch: meta-webhook-staging
     autoDeploy: false
-    buildCommand: npm ci --omit=dev
+    buildCommand: npm ci --include=dev
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
-        value: 24.12.0
+        value: 24.22.3
       - key: NODE_ENV
         value: production
       - key: CARPING_ENV
