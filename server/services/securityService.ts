@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-const LEGACY_ACTIVATION_PIN_PEPPER =
+export const LEGACY_ACTIVATION_PIN_PEPPER =
   'carping-default-dev-pepper-change-in-production-32b';
 
 export type ActivationPinHashVersion = 1 | 2;

@@ -241,7 +241,7 @@ test('HTTP health reports Firestore availability with a matching status code and
 
 test('HTTP anonymous conversation endpoints enforce the server feature flag', async () => {
   const suffix = cryptoRandomSuffix();
-  const secureToken = `visitor-chat-${suffix}-${cryptoRandomSuffix()}`;
+  const secureToken = createHash('sha256').update(`visitor-chat:${suffix}:${cryptoRandomSuffix()}`).digest('hex').slice(0, 48);
   const tokenHash = createHash('sha256').update(secureToken).digest('hex');
   const messagesPath = `publicConversations/${tokenHash}/messages`;
   const conversationId = `conv_${suffix}`;
@@ -255,7 +255,15 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
     alertId,
     status: 'waiting_for_owner',
   });
-  await db.doc(`conversations/${conversationId}`).set({ conversationId, alertId, tagId });
+  await db.doc(`conversations/${conversationId}`).set({
+    conversationId,
+    alertId,
+    tagId,
+    ownerId: 'emulator-customer',
+    visitorTokenHash: tokenHash,
+    status: 'waiting_for_owner',
+    messageSequence: 1,
+  });
   await db.doc(`alerts/${alertId}`).set({ alertId, tagId });
   await db.doc(`qrTags/${tagId}`).set({ tagId, publicTokenHash });
   await db.doc(`publicTagIndex/${publicTokenHash}`).set({
@@ -263,6 +271,7 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
   });
   await db.doc(`${messagesPath}/seeded`).set({
     messageId: 'seeded',
+    conversationId,
     senderType: 'visitor',
     message: 'Existing message',
     createdAt: new Date(),
@@ -296,10 +305,19 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
     const enabledSend = await fetch(`${baseUrl}/conversation/${secureToken}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message: 'This message is allowed.' }),
+      body: JSON.stringify({
+        message: 'This message is allowed.',
+        idempotencyKey: createHash('sha256')
+          .update(`visitor-send:${secureToken}:${cryptoRandomSuffix()}`)
+          .digest('hex'),
+      }),
     });
     assert.equal(enabledSend.status, 201);
-    assert.equal((await db.collection(messagesPath).get()).size, 2);
+    assert.equal((await db.collection(messagesPath).get()).size, 1);
+    assert.equal((await db.collection(`conversations/${conversationId}/messages`).get()).size, 1);
+    const updatedHistory = await fetch(`${baseUrl}/conversation/${secureToken}`);
+    assert.equal(updatedHistory.status, 200);
+    assert.ok((((await updatedHistory.json()) as { messages?: unknown[] }).messages?.length ?? 0) >= 1);
 
     await db.doc(`publicTagIndex/${publicTokenHash}`).set({ allowAnonymousMessages: false }, { merge: true });
     const tagDisabledRead = await fetch(`${baseUrl}/conversation/${secureToken}`);
@@ -311,7 +329,8 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
       body: JSON.stringify({ message: 'Per-tag disabled messages must not be saved.' }),
     });
     assert.equal(tagDisabledSend.status, 403);
-    assert.equal((await db.collection(messagesPath).get()).size, 2);
+    assert.equal((await db.collection(messagesPath).get()).size, 1);
+    assert.equal((await db.collection(`conversations/${conversationId}/messages`).get()).size, 1);
   } finally {
     await settingsRef.set({ flags: { anonymousChat: true } });
     invalidateFeatureFlagsCache();
@@ -423,6 +442,9 @@ async function postPublicAlert(publicToken: string, urgency = 'medium') {
       issueCategory: urgency === 'emergency' ? 'Emergency access blocked' : 'Vehicle issue',
       urgency,
       message: 'Alert integration test',
+      idempotencyKey: createHash('sha256')
+        .update(`alert-submit:${publicToken}:${cryptoRandomSuffix()}`)
+        .digest('hex'),
     }),
   });
 }
@@ -535,7 +557,7 @@ test('HTTP alert submission creates an anonymous conversation when global and ta
   const publicConversation = await db.collection('publicConversations')
     .where('alertId', '==', body.alertId).get();
   assert.equal(publicConversation.size, 1);
-  assert.equal((await db.collection(`publicConversations/${publicConversation.docs[0].id}/messages`).get()).size, 1);
+  assert.equal((await db.collection(`conversations/${body.conversationId}/messages`).get()).size, 1);
 });
 
 test('HTTP alert submission respects the per-tag anonymous messaging setting', async () => {

@@ -22,11 +22,16 @@ import {
   toEpochMillis,
 } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
+import {
+  getStableMessageIdempotencyKey,
+  clearStoredMessageIdempotencyKey,
+} from '../../services/messageIdempotency.ts';
 
 interface ChatMessage {
   messageId: string;
   senderType: 'visitor' | 'owner' | 'system';
   message: string;
+  text?: string;
   createdAt?: unknown;
 }
 
@@ -107,7 +112,11 @@ export function ConversationPage() {
 
   const handleIncomingMessages = useCallback(
     (incoming: ChatMessage[]) => {
-      const sorted = [...incoming].sort(
+      const normalized = incoming.map((item) => ({
+        ...item,
+        message: typeof item.message === 'string' ? item.message : item.text || '',
+      }));
+      const sorted = normalized.sort(
         (a, b) => toEpochMillis(a.createdAt) - toEpochMillis(b.createdAt)
       );
       if (!initializedMsgsRef.current) {
@@ -283,17 +292,23 @@ export function ConversationPage() {
     setError('');
     try {
       const text = draft.trim().slice(0, 1000);
+      const idempotencyScope = `visitor-message:${secureToken}`;
+      const idempotencyKey = await getStableMessageIdempotencyKey(
+        idempotencyScope,
+        { message: text },
+      );
       const res = await apiFetch(
         `/api/conversation/${encodeURIComponent(secureToken)}/messages`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text }),
+          body: JSON.stringify({ message: text, idempotencyKey }),
         }
       );
       if (isJsonResponse(res)) {
         const data = await parseJsonResponse<{ error?: string }>(res);
         if (!res.ok) throw new Error(data.error || 'Failed to send');
+        await clearStoredMessageIdempotencyKey(idempotencyScope);
         setDraft('');
         await loadConversation();
         return;
@@ -321,6 +336,7 @@ export function ConversationPage() {
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
+      await clearStoredMessageIdempotencyKey(idempotencyScope);
 
       setDraft('');
       await loadConversation();
