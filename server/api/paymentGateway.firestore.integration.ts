@@ -271,6 +271,7 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
   });
   await db.doc(`${messagesPath}/seeded`).set({
     messageId: 'seeded',
+    conversationId,
     senderType: 'visitor',
     message: 'Existing message',
     createdAt: new Date(),
