@@ -341,8 +341,10 @@ export function createApiRouter() {
       },
     };
 
-    res.status(rateLimitHealth.ready ? 200 : 503).json({
-      status: rateLimitHealth.ready ? 'ok' : 'degraded',
+    const isReady = firebaseHealth.firestoreConnected && rateLimitHealth.ready;
+
+    res.status(isReady ? 200 : 503).json({
+      status: isReady ? 'ok' : 'degraded',
       service: 'CarPing API',
       mode: isProd ? 'production' : 'development',
       firebase: firebaseHealth,
