@@ -216,7 +216,14 @@ export function resolveActiveGateway(params: {
 }): ActiveGatewayResolution {
   const explicit = params.configuredActiveGatewayId;
   if (typeof explicit === 'string' && explicit in PAYMENT_GATEWAY_META) {
-    return { status: 'resolved', gatewayId: explicit as PaymentGatewayId };
+    const explicitId = explicit as PaymentGatewayId;
+    if (
+      params.gatewayEntries &&
+      params.gatewayEntries[explicitId]?.enabled !== true
+    ) {
+      return { status: 'none' };
+    }
+    return { status: 'resolved', gatewayId: explicitId };
   }
 
   const enabledIds = (Object.keys(PAYMENT_GATEWAY_META) as PaymentGatewayId[]).filter(
@@ -542,10 +549,17 @@ export async function resolveRuntimeActiveGateway(
       secretDoc?.activeGatewayId ||
       publicDoc?.activeGatewayId ||
       undefined;
-    return resolveActiveGateway({
+    const resolution = resolveActiveGateway({
       configuredActiveGatewayId: explicit,
       gatewayEntries: runtime,
     });
+    if (
+      resolution.status === 'resolved' &&
+      !isGatewayConfigured(runtime[resolution.gatewayId])
+    ) {
+      return { status: 'none' };
+    }
+    return resolution;
   } catch {
     return { status: 'none' };
   }
@@ -820,6 +834,25 @@ export class PendingCredentialDependencyError extends Error {
   }
 }
 
+export function assertActiveGatewaySelectable(
+  activeGatewayId: PaymentGatewayId | undefined,
+  gateways: StoredGatewayMap
+): void {
+  if (!activeGatewayId) return;
+
+  const selected = gateways[activeGatewayId];
+  if (!selected?.enabled) {
+    throw new Error(
+      `${PAYMENT_GATEWAY_META[activeGatewayId].name} must be enabled before it can be selected as the active payment gateway.`
+    );
+  }
+  if (!isGatewayConfigured(selected)) {
+    throw new Error(
+      `${PAYMENT_GATEWAY_META[activeGatewayId].name} does not have valid credentials configured.`
+    );
+  }
+}
+
 export async function savePaymentGatewayConfigs(params: {
   updates: GatewayUpdateInput[];
   activeGatewayId?: PaymentGatewayId;
@@ -999,14 +1032,7 @@ export async function savePaymentGatewayConfigs(params: {
       'The active payment gateway cannot be cleared without selecting another configured gateway in the same operation.'
     );
   }
-  if (
-    params.activeGatewayId &&
-    (!isGatewayConfigured(next[params.activeGatewayId]))
-  ) {
-    throw new Error(
-      `${PAYMENT_GATEWAY_META[params.activeGatewayId].name} does not have valid credentials configured.`
-    );
-  }
+  assertActiveGatewaySelectable(nextActiveGatewayId, next);
 
   // Persist non-secret summary to applicationSettings/payment_gateways
   const publicGatewaysRecord: Record<string, unknown> = {};
