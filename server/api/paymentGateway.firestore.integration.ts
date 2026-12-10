@@ -255,7 +255,15 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
     alertId,
     status: 'waiting_for_owner',
   });
-  await db.doc(`conversations/${conversationId}`).set({ conversationId, alertId, tagId });
+  await db.doc(`conversations/${conversationId}`).set({
+    conversationId,
+    alertId,
+    tagId,
+    ownerId: 'emulator-customer',
+    visitorTokenHash: tokenHash,
+    status: 'waiting_for_owner',
+    messageSequence: 1,
+  });
   await db.doc(`alerts/${alertId}`).set({ alertId, tagId });
   await db.doc(`qrTags/${tagId}`).set({ tagId, publicTokenHash });
   await db.doc(`publicTagIndex/${publicTokenHash}`).set({
@@ -296,7 +304,12 @@ test('HTTP anonymous conversation endpoints enforce the server feature flag', as
     const enabledSend = await fetch(`${baseUrl}/conversation/${secureToken}/messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message: 'This message is allowed.' }),
+      body: JSON.stringify({
+        message: 'This message is allowed.',
+        idempotencyKey: createHash('sha256')
+          .update(`visitor-send:${secureToken}:${cryptoRandomSuffix()}`)
+          .digest('hex'),
+      }),
     });
     assert.equal(enabledSend.status, 201);
     assert.equal((await db.collection(messagesPath).get()).size, 2);
@@ -423,6 +436,9 @@ async function postPublicAlert(publicToken: string, urgency = 'medium') {
       issueCategory: urgency === 'emergency' ? 'Emergency access blocked' : 'Vehicle issue',
       urgency,
       message: 'Alert integration test',
+      idempotencyKey: createHash('sha256')
+        .update(`alert-submit:${publicToken}:${cryptoRandomSuffix()}`)
+        .digest('hex'),
     }),
   });
 }
