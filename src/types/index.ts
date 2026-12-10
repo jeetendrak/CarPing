@@ -137,14 +137,53 @@ export interface ConversationRecord {
 
 export type MessageSenderType = 'visitor' | 'owner' | 'system';
 
-export interface MessageRecord {
+export type MessageChannel = 'web' | 'whatsapp';
+
+export type CanonicalMessage = {
   messageId: string;
   conversationId: string;
-  senderType: 'visitor' | 'owner' | 'system';
+  text: string;
+  channel: MessageChannel;
+  createdAt: unknown;
+  sequence?: number;
+  schemaVersion: 1;
+} & (
+  | { senderType: 'visitor'; senderId?: never }
+  | { senderType: 'owner'; senderId: string }
+  | { senderType: 'system'; senderId?: never }
+);
+
+export interface VisitorMessageProjection {
+  messageId: string;
+  conversationId: string;
+  senderType: MessageSenderType;
+  text: string;
+  channel: MessageChannel;
+  createdAt: unknown;
+  schemaVersion: 1;
+}
+
+export interface OwnerMessageProjection extends VisitorMessageProjection {
+  senderId?: string;
+}
+
+export interface VisitorConversationProjection {
+  conversationId: string;
+  status: ConversationRecord['status'];
+  vehicleLabel?: string;
+  issueCategory?: string;
+}
+
+export interface LegacyMessageRecord {
+  messageId: string;
+  conversationId: string;
+  senderType: MessageSenderType;
   message: string;
   deliveryStatus?: string;
   createdAt?: unknown;
 }
+
+export type MessageRecord = LegacyMessageRecord;
 
 export interface HouseholdMember {
   membershipId: string;

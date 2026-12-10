@@ -24,6 +24,10 @@ import {
 } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
 import type { LanguageCode } from '../../types/index.ts';
+import {
+  getStableMessageIdempotencyKey,
+  clearStoredMessageIdempotencyKey,
+} from '../../services/messageIdempotency.ts';
 
 interface ScanPayload {
   found: boolean;
@@ -168,17 +172,23 @@ export function ScanPage() {
     try {
       const cat = scanData?.issueCategories?.find((c) => c.label === selectedIssue);
       const urgency = cat?.defaultUrgency || 'medium';
+      const alertRequest = {
+        issueCategory: selectedIssue,
+        urgency,
+        gateNumber,
+        parkingSlot,
+        locationDescription,
+        message,
+      };
+      const idempotencyScope = `initial-alert:${publicToken}`;
+      const idempotencyKey = await getStableMessageIdempotencyKey(
+        idempotencyScope,
+        alertRequest,
+      );
       const res = await apiFetch(`/api/scan/${encodeURIComponent(publicToken)}/alert`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          issueCategory: selectedIssue,
-          urgency,
-          gateNumber,
-          parkingSlot,
-          locationDescription,
-          message,
-        }),
+        body: JSON.stringify({ ...alertRequest, idempotencyKey }),
       });
       if (isJsonResponse(res)) {
         const data = await parseJsonResponse<{
@@ -198,6 +208,7 @@ export function ScanPage() {
           error?: string;
         }>(res);
         if (!res.ok) throw new Error(data.error || 'Could not submit alert');
+        await clearStoredMessageIdempotencyKey(idempotencyScope);
         setSubmitted(data);
         return;
       }
@@ -318,6 +329,7 @@ export function ScanPage() {
       }
 
       await batch.commit();
+      await clearStoredMessageIdempotencyKey(idempotencyScope);
 
       setSubmitted({
         alertId,

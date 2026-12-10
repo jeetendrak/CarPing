@@ -40,6 +40,22 @@ import {
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
 import {
+  createMessageService,
+  deriveInitialAlertVisitorToken,
+} from '../services/messageService.ts';
+import { projectConversationStatusToAlert } from '../services/conversationStatusProjection.ts';
+import type { CanonicalMessage } from '../../src/types/index.ts';
+import {
+  messageRepository,
+  MessageRepositoryError,
+} from '../repositories/messageRepository.ts';
+import {
+  ConversationAuthorizationError,
+} from '../services/conversationAuthorization.ts';
+import {
+  MessageValidationError,
+} from '../services/messageValidation.ts';
+import {
   applyProviderStatus,
 } from '../repositories/notificationRepository.ts';
 import {
@@ -293,10 +309,41 @@ async function isConversationMessagingEnabled(
   return Boolean(publicTag) && publicTag?.allowAnonymousMessages !== false;
 }
 
+function respondWithMessagingError(res: Response, error: unknown): void {
+  if (error instanceof MessageValidationError) {
+    res.status(400).json({ error: 'Invalid message request.' });
+    return;
+  }
+  if (error instanceof ConversationAuthorizationError) {
+    if (error.code === 'TERMINAL_CONVERSATION') {
+      res.status(409).json({ error: 'This conversation cannot accept messages.' });
+    } else {
+      res.status(404).json({ error: 'Conversation unavailable.' });
+    }
+    return;
+  }
+  if (error instanceof MessageRepositoryError) {
+    if (error.code === 'INVALID_ARGUMENT') {
+      res.status(400).json({ error: 'Invalid message request.' });
+    } else if (error.code === 'MESSAGE_CONFLICT') {
+      res.status(409).json({ error: 'Message request conflicts with an existing send.' });
+    } else if (error.code === 'TRANSACTION_UNAVAILABLE') {
+      res.status(503).json({ error: 'Messaging is temporarily unavailable.' });
+    } else {
+      res.status(500).json({ error: 'Messaging request failed.' });
+    }
+    return;
+  }
+  res.status(500).json({ error: 'Messaging request failed.' });
+}
+
 export function createApiRouter(options: {
   featureFlagsReader?: typeof getFeatureFlags;
 } = {}) {
   const router = express.Router();
+  const messaging = createMessageService(messageRepository, {
+    isPushEnabled: () => false,
+  });
   const readFlags = (res: Response, idToken?: string) =>
     getFeatureFlagsOrRespond(res, idToken, options.featureFlagsReader || getFeatureFlags, true);
 
@@ -805,11 +852,7 @@ export function createApiRouter(options: {
         urgency = 'high';
       }
 
-      const alertId = generateId('alt');
-      const conversationId = anonymousMessagingEnabled ? generateId('conv') : undefined;
-      const messageId = anonymousMessagingEnabled ? generateId('msg') : undefined;
-      const visitorSecureToken = anonymousMessagingEnabled ? generateSecureToken(24) : undefined;
-      const visitorTokenHash = visitorSecureToken ? sha256Hex(visitorSecureToken) : undefined;
+      const tagScope = tokenHash;
       const vehicleLabel = [
         publicTag.colour,
         publicTag.brand,
@@ -823,89 +866,130 @@ export function createApiRouter(options: {
         message ||
         `Visitor reported: ${issueCategory}${gateNumber ? ` (Gate: ${gateNumber})` : ''}${parkingSlot ? ` (Slot: ${parkingSlot})` : ''}.`;
 
-      const writes: CommitWrite[] = [
-        {
+      let alertId: string;
+      let conversationId: string | undefined;
+      let visitorSecureToken: string | undefined;
+
+      const alertVehicleId = String(routing.vehicleId || publicTag.vehicleId || tagId);
+      const alertData: Record<string, unknown> = {
+        tagId,
+        vehicleId: alertVehicleId,
+        ownerId: String(routing.ownerId),
+        ...(routing.organizationId ? { organizationId: String(routing.organizationId) } : {}),
+        vehicleLabel,
+        issueCategory,
+        message: initialText,
+        ...(gateNumber ? { gateNumber } : {}),
+        ...(parkingSlot ? { parkingSlot } : {}),
+        ...(locationDescription ? { locationDescription } : {}),
+        urgency,
+        status: 'new',
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (anonymousMessagingEnabled) {
+        const idempotencyKey = req.body?.idempotencyKey;
+        visitorSecureToken = deriveInitialAlertVisitorToken(tagScope, idempotencyKey);
+        const visitorTokenHash = sha256Hex(visitorSecureToken);
+        alertId = generateId('alt');
+        conversationId = generateId('conv');
+        const messageId = generateId('msg');
+        const conversationStatus = 'waiting_for_owner';
+        const messageSequence = 1;
+        const canonicalMessage: CanonicalMessage = {
+          messageId,
+          conversationId,
+          senderType: 'visitor',
+          text: initialText,
+          channel: 'web',
+          createdAt: FieldValue.serverTimestamp(),
+          sequence: messageSequence,
+          schemaVersion: 1,
+        };
+        const alertBundleData: Record<string, unknown> = {
+          ...alertData,
+          alertId,
+          visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
+          conversationId,
+          status: projectConversationStatusToAlert(conversationStatus),
+        };
+        const conversationData: Record<string, unknown> = {
+          conversationId,
+          alertId,
+          tagId,
+          vehicleId: alertVehicleId,
+          ownerId: String(routing.ownerId),
+          visitorTokenHash,
+          vehicleLabel,
+          issueCategory,
+          status: conversationStatus,
+          messageSequence,
+          lastMessage: {
+            messageId,
+            senderType: 'visitor',
+            text: initialText,
+            sequence: messageSequence,
+          },
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const capabilityData: Record<string, unknown> = {
+          visitorTokenHash,
+          conversationId,
+          alertId,
+          vehicleLabel,
+          issueCategory,
+          status: conversationStatus,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        const created = await messaging.createInitialConversation({
+          alertId,
+          alert: alertBundleData,
+          conversationId,
+          conversation: conversationData,
+          visitorTokenHash,
+          capability: capabilityData,
+          message: canonicalMessage,
+        }, idempotencyKey, tagScope);
+        alertId = created.alertId;
+        conversationId = created.conversationId;
+        if (created.duplicate) {
+          res.status(200).json({
+            success: true,
+            referenceId: `CP-${alertId.slice(-6).toUpperCase()}`,
+            alertId,
+            ...(conversationId && visitorSecureToken
+              ? {
+                  conversationId,
+                  conversationToken: visitorSecureToken,
+                  conversationUrl: `/conversation/${visitorSecureToken}`,
+                }
+              : {}),
+            issueCategory,
+            urgency,
+            submittedAt: new Date().toISOString(),
+            notificationStatus: {
+              inApp: { status: 'delivered', detail: 'Alert was already saved to the owner dashboard.' },
+              email: { status: 'unavailable', detail: 'Notifications are not resent for an idempotent retry.', mode: 'retry' },
+              whatsapp: { status: 'unavailable', detail: 'Notifications are not resent for an idempotent retry.', mode: 'retry' },
+              sms: { status: 'unavailable', detail: 'Notifications are not resent for an idempotent retry.', mode: 'retry' },
+            },
+          });
+          return;
+        }
+      } else {
+        alertId = generateId('alt');
+        await commitWrites([{
           docPath: `alerts/${alertId}`,
           data: {
+            ...alertData,
             alertId,
-            tagId,
-            vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
-            ownerId: String(routing.ownerId),
-            ...(routing.organizationId
-              ? { organizationId: String(routing.organizationId) }
-              : {}),
-            vehicleLabel,
-            issueCategory,
-            message: initialText,
-            ...(gateNumber ? { gateNumber } : {}),
-            ...(parkingSlot ? { parkingSlot } : {}),
-            ...(locationDescription ? { locationDescription } : {}),
-            urgency,
             visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
-            ...(conversationId ? { conversationId } : {}),
-            status: 'new',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
           },
-        },
-      ];
-      if (anonymousMessagingEnabled && conversationId && messageId && visitorTokenHash) {
-        writes.push(
-        {
-          docPath: `conversations/${conversationId}`,
-          data: {
-            conversationId,
-            alertId,
-            tagId,
-            vehicleId: String(routing.vehicleId || publicTag.vehicleId || tagId),
-            ownerId: String(routing.ownerId),
-            visitorTokenHash,
-            vehicleLabel,
-            issueCategory,
-            status: 'waiting_for_owner',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `conversations/${conversationId}/messages/${messageId}`,
-          data: {
-            messageId,
-            conversationId,
-            senderType: 'visitor',
-            message: initialText,
-            deliveryStatus: 'sent',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `publicConversations/${visitorTokenHash}`,
-          data: {
-            visitorTokenHash,
-            conversationId,
-            alertId,
-            vehicleLabel,
-            issueCategory,
-            status: 'waiting_for_owner',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `publicConversations/${visitorTokenHash}/messages/${messageId}`,
-          data: {
-            messageId,
-            conversationId,
-            senderType: 'visitor',
-            message: initialText,
-            deliveryStatus: 'sent',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        }
-        );
+        }]);
       }
-
-      await commitWrites(writes);
 
       // Resolve owner email securely server-side when Admin SDK is available (never exposed to visitor)
       let ownerRecipientEmail: string | undefined;
@@ -985,9 +1069,17 @@ export function createApiRouter(options: {
         },
       });
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to submit alert',
-      });
+      if (
+        err instanceof MessageRepositoryError ||
+        err instanceof MessageValidationError ||
+        err instanceof ConversationAuthorizationError
+      ) {
+        respondWithMessagingError(res, err);
+      } else {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to submit alert',
+        });
+      }
     }
   });
 
@@ -1015,20 +1107,10 @@ export function createApiRouter(options: {
         res.status(403).json({ error: ANONYMOUS_CHAT_DISABLED_ERROR });
         return;
       }
-      const messages = await listCollectionByPath(
-        `publicConversations/${visitorTokenHash}/messages`
-      );
-      messages.sort((a, b) =>
-        String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-      );
-      res.json({
-        conversation: conv,
-        messages,
-      });
+      const history = await messaging.getVisitorHistory(secureToken);
+      res.json(history);
     } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to fetch conversation',
-      });
+      respondWithMessagingError(res, err);
     }
   });
 
@@ -1073,74 +1155,97 @@ export function createApiRouter(options: {
         res.status(403).json({ error: ANONYMOUS_CHAT_DISABLED_ERROR });
         return;
       }
-      if (['resolved', 'closed', 'expired', 'suspended'].includes(String(conv.status))) {
-        res.status(400).json({
-          error: `This conversation is ${conv.status} and cannot accept new messages.`,
+      const result = await messaging.sendVisitorMessage(secureToken, req.body);
+      res.status(201).json({
+        success: true,
+        messageId: result.messageId,
+        duplicate: result.duplicate,
+      });
+    } catch (err) {
+      respondWithMessagingError(res, err);
+    }
+  });
+
+  router.get('/conversations', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      res.json(await messaging.getOwnerConversationSnapshot(
+        req.user.uid,
+        req.query.messageCursor,
+        req.query.messageLimit,
+      ));
+    } catch (error) {
+      respondWithMessagingError(res, error);
+    }
+  });
+
+  router.get(
+    '/conversations/:conversationId/messages',
+    requireAuth,
+    async (req: AuthedRequest, res: Response) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      try {
+        res.json(await messaging.getOwnerHistory(
+          req.params.conversationId,
+          req.user.uid,
+          typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+          req.query.limit,
+        ));
+      } catch (error) {
+        respondWithMessagingError(res, error);
+      }
+    },
+  );
+
+  router.post(
+    '/conversations/:conversationId/messages',
+    requireAuth,
+    async (req: AuthedRequest, res: Response) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const rate = checkRateLimit(`owner_message:${req.user.uid}`, 60, 5 * 60 * 1000);
+      if (!rate.allowed) {
+        res.status(429).json({
+          error: `Message rate limit exceeded. Wait ${rate.retryAfterSec}s.`,
         });
         return;
       }
-
-      const messageId = generateId('msg');
-      const convId = String(conv.conversationId || '');
-      const writes: CommitWrite[] = [
-        {
-          docPath: `publicConversations/${visitorTokenHash}/messages/${messageId}`,
-          data: {
-            messageId,
-            conversationId: convId,
-            senderType: 'visitor',
-            message: text,
-            deliveryStatus: 'sent',
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-        },
-        {
-          docPath: `publicConversations/${visitorTokenHash}`,
-          data: {
-            status: 'waiting_for_owner',
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-          mergeFields: ['status', 'updatedAt'],
-        },
-      ];
-      if (convId) {
-        const ownerConv = await getDocByPath(`conversations/${convId}`);
-        if (ownerConv) {
-          writes.push(
-            {
-              docPath: `conversations/${convId}/messages/${messageId}`,
-              data: {
-                messageId,
-                conversationId: convId,
-                senderType: 'visitor',
-                message: text,
-                deliveryStatus: 'sent',
-                createdAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-            },
-            {
-              docPath: `conversations/${convId}`,
-              data: {
-                status: 'waiting_for_owner',
-                updatedAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-              mergeFields: ['status', 'updatedAt'],
-            }
-          );
-        }
+      try {
+        const result = await messaging.sendOwnerMessage(
+          req.params.conversationId,
+          req.user.uid,
+          req.body,
+        );
+        res.status(201).json({ success: true, ...result });
+      } catch (error) {
+        respondWithMessagingError(res, error);
       }
-      await commitWrites(writes);
+    },
+  );
 
-      res.status(201).json({
-        success: true,
-        messageId,
-      });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to send message',
-      });
-    }
-  });
+  router.post(
+    '/conversations/:conversationId/resolve',
+    requireAuth,
+    async (req: AuthedRequest, res: Response) => {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      try {
+        res.json(await messaging.resolveConversation(req.params.conversationId, req.user.uid));
+      } catch (error) {
+        respondWithMessagingError(res, error);
+      }
+    },
+  );
 
   // Masked Calling Request (never fakes success when unconfigured)
   router.post('/call-request', async (req: Request, res: Response) => {
