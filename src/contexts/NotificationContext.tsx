@@ -101,6 +101,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const { isEnabled } = useFeatureFlags();
   const soundAndPopupsEnabled = isEnabled('soundAndPopupNotifications');
   const [notifications, setNotifications] = useState<LiveNotificationItem[]>([]);
+  const notificationsRef = useRef<LiveNotificationItem[]>([]);
   const [activePopups, setActivePopups] = useState<LiveNotificationItem[]>([]);
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => isSoundEnabledStored());
   const [soundVolume, setSoundVolumeState] = useState<number>(() => getSoundVolumeStored());
@@ -116,6 +117,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [conversationsLoading, setConversationsLoading] = useState(false);
   const [conversationsError, setConversationsError] = useState('');
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+
+  notificationsRef.current = notifications;
 
   const soundEnabledRef = useRef(soundEnabled);
   const soundVolumeRef = useRef(soundVolume);
@@ -557,15 +560,21 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const markConversationRead = useCallback((conversationId: string) => {
     const next = new Set(readNotificationIdsRef.current);
-    notifications.forEach((item) => {
+    notificationsRef.current.forEach((item) => {
       if (item.conversationId === conversationId) next.add(item.id);
     });
     persistReadIds(next);
-    setNotifications((prev) =>
-      prev.map((n) => (n.conversationId === conversationId ? { ...n, read: true } : n))
-    );
-    setActivePopups((prev) => prev.filter((p) => p.conversationId !== conversationId));
-  }, [notifications, persistReadIds]);
+    setNotifications((prev) => {
+      let changed = false;
+      const updated = prev.map((item) => {
+        if (item.conversationId !== conversationId || item.read) return item;
+        changed = true;
+        return { ...item, read: true };
+      });
+      return changed ? updated : prev;
+    });
+    setActivePopups((prev) => prev.filter((item) => item.conversationId !== conversationId));
+  }, [persistReadIds]);
 
   const markAllAsRead = useCallback(() => {
     const next = new Set(readNotificationIdsRef.current);
