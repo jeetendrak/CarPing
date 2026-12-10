@@ -1,4 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
+import { providerConfigured, sendMockMessage, simulateMaskedCall } from '../services/notificationService.ts';
 
 export interface NotificationPayload {
   alertId: string;
@@ -11,14 +12,17 @@ export interface NotificationPayload {
   recipientEmail?: string;
   recipientPhone?: string;
   whatsappNumber?: string;
+  ownerId?: string;
+  tagId?: string;
 }
 
 export interface ProviderResult {
   channel: 'in_app' | 'email' | 'whatsapp' | 'sms' | 'masked_call';
   configured: boolean;
-  mode: 'live' | 'dev_simulated' | 'unconfigured';
-  status: 'delivered' | 'queued' | 'simulated' | 'unavailable' | 'failed';
+  mode: 'live' | 'dev_simulated' | 'mock' | 'unconfigured';
+  status: 'delivered' | 'queued' | 'accepted' | 'sent' | 'simulated' | 'unavailable' | 'failed' | 'unknown';
   detail: string;
+  notificationId?: string;
 }
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -339,88 +343,31 @@ export const EmailNotificationProvider = {
 };
 
 export const WhatsAppNotificationProvider = {
-  isConfigured: () =>
-    Boolean(process.env.WHATSAPP_API_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
-  async send(payload: NotificationPayload): Promise<ProviderResult> {
-    if (!this.isConfigured()) {
-      return {
-        channel: 'whatsapp',
-        configured: false,
-        mode: isProd ? 'unconfigured' : 'dev_simulated',
-        status: isProd ? 'unavailable' : 'simulated',
-        detail: isProd
-          ? 'Official WhatsApp Business API credentials not configured.'
-          : `[DEV SIMULATION] WhatsApp template alert simulated for ${payload.vehicleLabel}.`,
-      };
-    }
-    return {
-      channel: 'whatsapp',
-      configured: true,
-      mode: 'live',
-      status: 'queued',
-      detail: 'WhatsApp Business notification queued.',
-    };
-  },
+  isConfigured: () => providerConfigured('whatsapp'),
+  send: (payload: NotificationPayload) => sendMockMessage('whatsapp', payload),
 };
 
 export const SMSNotificationProvider = {
-  isConfigured: () => Boolean(process.env.SMS_PROVIDER_API_KEY),
-  async send(payload: NotificationPayload): Promise<ProviderResult> {
-    if (!this.isConfigured()) {
-      return {
-        channel: 'sms',
-        configured: false,
-        mode: isProd ? 'unconfigured' : 'dev_simulated',
-        status: isProd ? 'unavailable' : 'simulated',
-        detail: isProd
-          ? 'SMS provider API key not configured.'
-          : `[DEV SIMULATION] SMS alert simulated for ${payload.vehicleLabel}.`,
-      };
-    }
-    return {
-      channel: 'sms',
-      configured: true,
-      mode: 'live',
-      status: 'queued',
-      detail: 'SMS notification queued.',
-    };
-  },
+  isConfigured: () => providerConfigured('sms'),
+  send: (payload: NotificationPayload) => sendMockMessage('sms', payload),
 };
 
 export const MaskedCallingProvider = {
-  isConfigured: () =>
-    Boolean(
-      process.env.MASKED_CALLING_PROVIDER &&
-        process.env.MASKED_CALLING_API_KEY &&
-        process.env.MASKED_CALLING_RELAY_NUMBER
-    ),
+  isConfigured: () => false,
   getStatus() {
     return {
-      configured: this.isConfigured(),
-      provider: process.env.MASKED_CALLING_PROVIDER || null,
-      relayNumberMasked: process.env.MASKED_CALLING_RELAY_NUMBER
-        ? `****${process.env.MASKED_CALLING_RELAY_NUMBER.slice(-4)}`
-        : null,
+      configured: false,
+      mode: 'mock' as const,
+      provider: 'exotel' as const,
     };
   },
-  async initiateCall(_params: {
+  async initiateCall(params: {
     alertId: string;
+    tagId: string;
+    ownerId: string;
     visitorPhone: string;
-    ownerPhone: string;
   }): Promise<{ ok: boolean; status: string; message: string }> {
-    if (!this.isConfigured()) {
-      return {
-        ok: false,
-        status: 'provider_unconfigured',
-        message:
-          'Masked calling telephony provider is not configured on this server. Anonymous two-way messaging remains fully available.',
-      };
-    }
-    return {
-      ok: true,
-      status: 'bridging_initiated',
-      message: 'Masked call bridge request submitted to telephony provider.',
-    };
+    return simulateMaskedCall(params);
   },
 };
 
@@ -429,8 +376,8 @@ export function getProviderStatuses() {
     inApp: { configured: true, status: 'operational' },
     anonymousMessaging: { configured: true, status: 'operational' },
     email: { configured: EmailNotificationProvider.isConfigured() },
-    whatsapp: { configured: WhatsAppNotificationProvider.isConfigured() },
-    sms: { configured: SMSNotificationProvider.isConfigured() },
+    whatsapp: { configured: WhatsAppNotificationProvider.isConfigured(), mode: 'mock', status: 'simulated_only' },
+    sms: { configured: SMSNotificationProvider.isConfigured(), mode: 'mock', status: 'simulated_only' },
     maskedCalling: MaskedCallingProvider.getStatus(),
     razorpay: {
       configured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),

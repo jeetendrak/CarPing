@@ -40,10 +40,26 @@ import {
   ActivationPinPepperConfigurationError,
 } from '../services/securityService.ts';
 import {
+  applyProviderStatus,
+} from '../repositories/notificationRepository.ts';
+import {
+  isAllowedProviderCallbackIp,
+  exotelCallbackEventIdentity,
+  normalizeE164,
+  normalizeExotelCallStatus,
+  normalizeMetaStatus,
+  normalizeMsg91Status,
+  verifyCallbackToken,
+  verifyCallbackAuthorization,
+  verifyMetaWebhookSignature,
+} from '../providers/notificationAdapters.ts';
+import {
+  dispatchOwnerAlertMessages,
+  maskedCallAlertRejection,
+} from '../services/notificationService.ts';
+import {
   EmailNotificationProvider,
   MaskedCallingProvider,
-  SMSNotificationProvider,
-  WhatsAppNotificationProvider,
   getProviderStatuses,
 } from '../providers/notificationProviders.ts';
 import {
@@ -56,6 +72,7 @@ import {
 import {
   FEATURE_FLAG_CATALOG,
   PAYMENT_GATEWAY_META,
+  FeatureFlagsUnavailableError,
   buildAdminGatewayList,
   buildPublicGatewayList,
   getFeatureFlags,
@@ -69,6 +86,7 @@ import {
   savePaymentGatewayConfigs,
   type GatewayUpdateInput,
 } from '../services/platformConfig.ts';
+import { getHealthHttpStatus } from './healthStatus.ts';
 import type { FeatureFlagKey, PaymentGatewayId } from '../../src/types/index.ts';
 
 interface AuthedRequest extends Request {
@@ -87,6 +105,60 @@ function timingSafeEqualHex(expectedHex: string, actualHex: string): boolean {
     return false;
   }
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+function paymentWebhookEventDocumentId(provider: string, identity: string): string {
+  return sha256Hex(`${provider}:${identity}`);
+}
+
+const ANONYMOUS_CHAT_DISABLED_ERROR = 'Anonymous chat is disabled.';
+
+const CASHFREE_WEBHOOK_MAX_AGE_MS = 5 * 60 * 1000;
+
+function isFreshCashfreeWebhookTimestamp(value: string, now = Date.now()): boolean {
+  if (!/^\d{13}$/.test(value)) return false;
+  const timestamp = Number(value);
+  return Number.isSafeInteger(timestamp) &&
+    Math.abs(now - timestamp) <= CASHFREE_WEBHOOK_MAX_AGE_MS;
+}
+
+async function recordWebhookEvent(params: {
+  provider: string;
+  documentIds: string[];
+  eventType: string;
+  orderId?: string;
+  providerOrderId?: string;
+  providerPaymentId?: string;
+  paymentRecord?: { documentId: string; data: Record<string, unknown> };
+}): Promise<boolean> {
+  const db = getAdminDb();
+  if (!db) throw new Error('Webhook event persistence requires Firebase Admin SDK.');
+  const eventRefs = [...new Set(params.documentIds)].map((id) =>
+    db.doc(`paymentWebhookEvents/${id}`)
+  );
+  const paymentRef = params.paymentRecord
+    ? db.doc(`payments/${params.paymentRecord.documentId}`)
+    : null;
+  return db.runTransaction(async (transaction) => {
+    const [eventSnaps, paymentSnap] = await Promise.all([
+      Promise.all(eventRefs.map((ref) => transaction.get(ref))),
+      paymentRef ? transaction.get(paymentRef) : Promise.resolve(null),
+    ]);
+    if (eventSnaps.some((snap) => snap.exists)) return false;
+    const eventData = {
+      provider: params.provider,
+      eventType: params.eventType,
+      ...(params.orderId ? { orderId: params.orderId } : {}),
+      ...(params.providerOrderId ? { providerOrderId: params.providerOrderId } : {}),
+      ...(params.providerPaymentId ? { providerPaymentId: params.providerPaymentId } : {}),
+      processedAt: FieldValue.serverTimestamp(),
+    };
+    for (const eventRef of eventRefs) transaction.create(eventRef, eventData);
+    if (paymentRef && params.paymentRecord && !paymentSnap?.exists) {
+      transaction.create(paymentRef, params.paymentRecord.data);
+    }
+    return true;
+  });
 }
 
 async function safeReadExternalJson<T>(
@@ -189,8 +261,44 @@ async function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFu
   next();
 }
 
-export function createApiRouter() {
+async function getFeatureFlagsOrRespond(
+  res: Response,
+  idToken?: string,
+  reader: typeof getFeatureFlags = getFeatureFlags,
+  forceRefresh = true
+): Promise<Awaited<ReturnType<typeof getFeatureFlags>> | null> {
+  try {
+    return await reader(idToken, { forceRefresh });
+  } catch (err) {
+    if (!(err instanceof FeatureFlagsUnavailableError)) throw err;
+    res.status(503).json({ error: 'Platform feature configuration is temporarily unavailable.' });
+    return null;
+  }
+}
+
+async function isConversationMessagingEnabled(
+  publicConversation: Record<string, unknown>
+): Promise<boolean> {
+  const conversationId = sanitizeText(publicConversation.conversationId, 128);
+  if (!conversationId) return false;
+  const conversation = await getDocByPath(`conversations/${conversationId}`);
+  const alertId = sanitizeText(publicConversation.alertId || conversation?.alertId, 128);
+  const alert = alertId ? await getDocByPath(`alerts/${alertId}`) : null;
+  const tagId = sanitizeText(conversation?.tagId || alert?.tagId, 128);
+  if (!tagId) return false;
+  const tag = await getDocByPath(`qrTags/${tagId}`);
+  const publicTokenHash = sanitizeText(tag?.publicTokenHash, 128);
+  if (!publicTokenHash) return false;
+  const publicTag = await getDocByPath(`publicTagIndex/${publicTokenHash}`);
+  return Boolean(publicTag) && publicTag?.allowAnonymousMessages !== false;
+}
+
+export function createApiRouter(options: {
+  featureFlagsReader?: typeof getFeatureFlags;
+} = {}) {
   const router = express.Router();
+  const readFlags = (res: Response, idToken?: string) =>
+    getFeatureFlagsOrRespond(res, idToken, options.featureFlagsReader || getFeatureFlags, true);
 
   // Health & Single-Database Firebase Status Report
   router.get('/health', async (_req: Request, res: Response) => {
@@ -214,8 +322,8 @@ export function createApiRouter() {
       },
     };
 
-    res.json({
-      status: 'ok',
+    res.status(getHealthHttpStatus(firebaseHealth)).json({
+      status: firebaseHealth.firestoreConnected ? 'ok' : 'unhealthy',
       service: 'CarPing API',
       mode: isProd ? 'production' : 'development',
       firebase: firebaseHealth,
@@ -227,9 +335,10 @@ export function createApiRouter() {
   // Public Catalog & Settings
   router.get('/catalog', async (_req: Request, res: Response) => {
     try {
-      const [settings, featureFlags, runtimeGateways, activeResolution] = await Promise.all([
+      const featureFlags = await readFlags(res);
+      if (!featureFlags) return;
+      const [settings, runtimeGateways, activeResolution] = await Promise.all([
         getDocByPath('applicationSettings/public_catalog'),
-        getFeatureFlags(),
         getRuntimePaymentGateways(),
         resolveRuntimeActiveGateway(),
       ]);
@@ -251,7 +360,11 @@ export function createApiRouter() {
         featureFlags,
         paymentGateways: buildPublicGatewayList(runtimeGateways, activeGatewayId),
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof FeatureFlagsUnavailableError) {
+        res.status(503).json({ error: 'Platform feature configuration is temporarily unavailable.' });
+        return;
+      }
       res.json({
         currency: 'INR',
         products: DEFAULT_PRODUCTS,
@@ -264,7 +377,8 @@ export function createApiRouter() {
   // Public Feature Flags
   router.get('/feature-flags', async (_req: Request, res: Response) => {
     try {
-      const flags = await getFeatureFlags();
+      const flags = await readFlags(res);
+      if (!flags) return;
       res.json({ success: true, flags, catalog: FEATURE_FLAG_CATALOG });
     } catch (err) {
       res.status(500).json({
@@ -280,10 +394,11 @@ export function createApiRouter() {
     requireAdmin,
     async (req: AuthedRequest, res: Response) => {
       try {
-        const flags = await getFeatureFlags(req.idToken);
+        const flags = await readFlags(res, req.idToken);
+        if (!flags) return;
         res.json({ success: true, flags, catalog: FEATURE_FLAG_CATALOG });
       } catch (err) {
-        res.status(500).json({
+        res.status(err instanceof FeatureFlagsUnavailableError ? 503 : 500).json({
           error: err instanceof Error ? err.message : 'Failed to read admin feature flags',
         });
       }
@@ -339,7 +454,7 @@ export function createApiRouter() {
 
         res.json({ success: true, flags: saved });
       } catch (err) {
-        res.status(500).json({
+        res.status(err instanceof FeatureFlagsUnavailableError ? 503 : 500).json({
           error: err instanceof Error ? err.message : 'Failed to update feature flags',
         });
       }
@@ -595,7 +710,8 @@ export function createApiRouter() {
       }
 
       const callingStatus = MaskedCallingProvider.getStatus();
-      const flags = await getFeatureFlags();
+      const flags = await readFlags(res);
+      if (!flags) return;
       res.json({
         found: true,
         active: true,
@@ -675,7 +791,10 @@ export function createApiRouter() {
       const gateNumber = sanitizeText(req.body?.gateNumber, 40);
       const parkingSlot = sanitizeText(req.body?.parkingSlot, 40);
       const locationDescription = sanitizeText(req.body?.locationDescription, 200);
-      const flags = await getFeatureFlags();
+      const flags = await readFlags(res);
+      if (!flags) return;
+      const anonymousMessagingEnabled =
+        flags.anonymousChat && publicTag.allowAnonymousMessages !== false;
       const rawUrgency = sanitizeText(req.body?.urgency, 20);
       let urgency = ['low', 'medium', 'high', 'emergency'].includes(rawUrgency)
         ? rawUrgency
@@ -687,10 +806,10 @@ export function createApiRouter() {
       }
 
       const alertId = generateId('alt');
-      const conversationId = generateId('conv');
-      const messageId = generateId('msg');
-      const visitorSecureToken = generateSecureToken(24);
-      const visitorTokenHash = sha256Hex(visitorSecureToken);
+      const conversationId = anonymousMessagingEnabled ? generateId('conv') : undefined;
+      const messageId = anonymousMessagingEnabled ? generateId('msg') : undefined;
+      const visitorSecureToken = anonymousMessagingEnabled ? generateSecureToken(24) : undefined;
+      const visitorTokenHash = visitorSecureToken ? sha256Hex(visitorSecureToken) : undefined;
       const vehicleLabel = [
         publicTag.colour,
         publicTag.brand,
@@ -723,12 +842,15 @@ export function createApiRouter() {
             ...(locationDescription ? { locationDescription } : {}),
             urgency,
             visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
-            conversationId,
+            ...(conversationId ? { conversationId } : {}),
             status: 'new',
             createdAt: SERVER_TIMESTAMP_SENTINEL,
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
           },
         },
+      ];
+      if (anonymousMessagingEnabled && conversationId && messageId && visitorTokenHash) {
+        writes.push(
         {
           docPath: `conversations/${conversationId}`,
           data: {
@@ -779,14 +901,19 @@ export function createApiRouter() {
             deliveryStatus: 'sent',
             createdAt: SERVER_TIMESTAMP_SENTINEL,
           },
-        },
-      ];
+        }
+        );
+      }
 
       await commitWrites(writes);
 
       // Resolve owner email securely server-side when Admin SDK is available (never exposed to visitor)
       let ownerRecipientEmail: string | undefined;
+      let ownerRecipientPhone: string | undefined;
+      let ownerWhatsAppNumber: string | undefined;
       let emailAlertsEnabled = true;
+      let whatsappAlertsEnabled = false;
+      let smsAlertsEnabled = false;
       if (getAdminDb()) {
         try {
           const ownerPrivate = await getDocByPath(`privateProfiles/${String(routing.ownerId)}`);
@@ -796,6 +923,10 @@ export function createApiRouter() {
           } else if (typeof ownerPrivate?.email === 'string' && ownerPrivate.email.includes('@')) {
             ownerRecipientEmail = ownerPrivate.email;
           }
+          whatsappAlertsEnabled = prefs.whatsappAlerts === true;
+          smsAlertsEnabled = prefs.smsAlerts === true;
+          if (typeof ownerPrivate?.phone === 'string') ownerRecipientPhone = ownerPrivate.phone;
+          if (typeof ownerPrivate?.whatsappNumber === 'string') ownerWhatsAppNumber = ownerPrivate.whatsappNumber;
         } catch {
           // Leave undefined; notification status reports honestly
         }
@@ -810,9 +941,17 @@ export function createApiRouter() {
         urgency,
         timestamp: new Date().toISOString(),
         dashboardLink: '/dashboard/alerts',
+        ownerId: String(routing.ownerId),
+        tagId,
+        ...(ownerRecipientPhone ? { recipientPhone: ownerRecipientPhone } : {}),
+        ...(ownerWhatsAppNumber ? { whatsappNumber: ownerWhatsAppNumber } : {}),
         ...(ownerRecipientEmail ? { recipientEmail: ownerRecipientEmail } : {}),
       };
-      const [emailResult, whatsappResult, smsResult] = await Promise.all([
+      const [[whatsappResult, smsResult], emailResult] = await Promise.all([
+        dispatchOwnerAlertMessages(notifPayload, {
+          whatsapp: whatsappAlertsEnabled,
+          sms: smsAlertsEnabled,
+        }),
         emailAlertsEnabled
           ? EmailNotificationProvider.send(notifPayload)
           : Promise.resolve({
@@ -822,17 +961,19 @@ export function createApiRouter() {
               status: 'unavailable' as const,
               detail: 'Owner disabled email alerts in notification preferences.',
             }),
-        WhatsAppNotificationProvider.send(notifPayload),
-        SMSNotificationProvider.send(notifPayload),
       ]);
 
       res.status(201).json({
         success: true,
         referenceId: `CP-${alertId.slice(-6).toUpperCase()}`,
         alertId,
-        conversationId,
-        conversationToken: visitorSecureToken,
-        conversationUrl: `/conversation/${visitorSecureToken}`,
+        ...(conversationId && visitorSecureToken
+          ? {
+              conversationId,
+              conversationToken: visitorSecureToken,
+              conversationUrl: `/conversation/${visitorSecureToken}`,
+            }
+          : { conversationError: ANONYMOUS_CHAT_DISABLED_ERROR }),
         issueCategory,
         urgency,
         submittedAt: new Date().toISOString(),
@@ -857,11 +998,21 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Invalid conversation token' });
       return;
     }
+    const flags = await readFlags(res);
+    if (!flags) return;
+    if (!flags.anonymousChat) {
+      res.status(403).json({ error: 'Anonymous chat is disabled.' });
+      return;
+    }
     const visitorTokenHash = sha256Hex(secureToken);
     try {
       const conv = await getDocByPath(`publicConversations/${visitorTokenHash}`);
       if (!conv) {
         res.status(404).json({ error: 'Conversation not found or expired.' });
+        return;
+      }
+      if (!(await isConversationMessagingEnabled(conv))) {
+        res.status(403).json({ error: ANONYMOUS_CHAT_DISABLED_ERROR });
         return;
       }
       const messages = await listCollectionByPath(
@@ -893,6 +1044,18 @@ export function createApiRouter() {
       return;
     }
 
+    if (!secureToken || secureToken.length < 16) {
+      res.status(400).json({ error: 'Invalid conversation token' });
+      return;
+    }
+
+    const flags = await readFlags(res);
+    if (!flags) return;
+    if (!flags.anonymousChat) {
+      res.status(403).json({ error: 'Anonymous chat is disabled.' });
+      return;
+    }
+
     const text = sanitizeText(req.body?.message, 1000);
     if (!text) {
       res.status(400).json({ error: 'Message cannot be empty.' });
@@ -904,6 +1067,10 @@ export function createApiRouter() {
       const conv = await getDocByPath(`publicConversations/${visitorTokenHash}`);
       if (!conv) {
         res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+      if (!(await isConversationMessagingEnabled(conv))) {
+        res.status(403).json({ error: ANONYMOUS_CHAT_DISABLED_ERROR });
         return;
       }
       if (['resolved', 'closed', 'expired', 'suspended'].includes(String(conv.status))) {
@@ -979,12 +1146,20 @@ export function createApiRouter() {
   router.post('/call-request', async (req: Request, res: Response) => {
     const publicToken = sanitizeText(req.body?.publicToken, 128);
     const visitorPhone = sanitizeText(req.body?.visitorPhone, 20);
+    const alertId = sanitizeText(req.body?.alertId, 128);
     const consent = req.body?.consent === true;
 
-    if (!publicToken || !visitorPhone || !consent) {
+    if (!publicToken || !visitorPhone || !alertId || !consent) {
       res.status(400).json({
-        error: 'Valid QR token, visitor phone number, and explicit call consent are required.',
+        error: 'A valid QR token, alert, visitor phone number, and explicit call consent are required.',
       });
+      return;
+    }
+
+    const clientIp = req.ip || 'unknown';
+    const callRate = checkRateLimit(`masked_call:${clientIp}:${publicToken}`, 3, 15 * 60 * 1000);
+    if (!callRate.allowed) {
+      res.status(429).json({ error: `Too many call requests. Please wait ${callRate.retryAfterSec} seconds.` });
       return;
     }
 
@@ -994,6 +1169,12 @@ export function createApiRouter() {
       res.status(404).json({ error: 'Active CarPing QR tag not found.' });
       return;
     }
+    const flags = await readFlags(res);
+    if (!flags) return;
+    if (!flags.maskedCalling) {
+      res.status(403).json({ error: 'Masked calling is disabled.' });
+      return;
+    }
     if (!publicTag.allowMaskedCalls) {
       res.status(403).json({
         error: 'The vehicle owner has disabled masked calling for this vehicle. Please use anonymous messaging instead.',
@@ -1001,10 +1182,25 @@ export function createApiRouter() {
       return;
     }
 
+    const tagId = sanitizeText(publicTag.tagId, 128);
+    const routing = tagId ? await getDocByPath(`tagRouting/${tagId}`) : null;
+    const alert = await getDocByPath(`alerts/${alertId}`);
+    if (!tagId || !routing || routing.status !== 'active' || !routing.ownerId || !alert ||
+      maskedCallAlertRejection(alert, tagId, String(routing.ownerId))) {
+      res.status(404).json({ error: 'A matching active CarPing alert was not found.' });
+      return;
+    }
+    const ownerPrivate = await getDocByPath(`privateProfiles/${String(routing.ownerId)}`);
+    if (!ownerPrivate || !normalizeE164(ownerPrivate.phone)) {
+      res.status(503).json({ error: 'The vehicle owner is not available for masked calling.' });
+      return;
+    }
+
     const result = await MaskedCallingProvider.initiateCall({
-      alertId: sanitizeText(req.body?.alertId, 128) || 'direct',
+      alertId,
+      tagId,
+      ownerId: String(routing.ownerId),
       visitorPhone,
-      ownerPhone: 'masked',
     });
     if (!result.ok) {
       res.status(503).json({
@@ -1103,7 +1299,8 @@ export function createApiRouter() {
       return;
     }
 
-    const flags = await getFeatureFlags(idToken);
+    const flags = await readFlags(res, idToken);
+    if (!flags) return;
     if (!flags.digitalQrGeneration) {
       res.status(403).json({
         error: 'Digital QR generation is currently disabled by your platform administrator.',
@@ -1517,7 +1714,8 @@ export function createApiRouter() {
       return;
     }
 
-    const flags = await getFeatureFlags(idToken);
+    const flags = await readFlags(res, idToken);
+    if (!flags) return;
     if (!flags.physicalStickerActivation) {
       res.status(403).json({
         error: 'Physical sticker PIN activation is currently disabled by the administrator.',
@@ -1562,165 +1760,175 @@ export function createApiRouter() {
         if (pub?.tagId) tagId = String(pub.tagId);
       }
 
-      const [tag, cred, vehicle] = await Promise.all([
-        getDocByPath(`qrTags/${tagId}`, idToken),
-        getDocByPath(`tagActivationCredentials/${tagId}`, idToken),
-        getDocByPath(`vehicles/${vehicleId}`, idToken),
-      ]);
-
-      if (!tag || !cred) {
-        res.status(404).json({
-          error: 'Physical sticker record or activation credential not found.',
-        });
-        return;
-      }
-      if (!vehicle || (vehicle.ownerId !== user.uid && !(await isUserAdmin(user, idToken)))) {
-        res.status(403).json({ error: 'Selected vehicle does not belong to your account.' });
-        return;
-      }
-      if (tag.status !== 'pending_activation') {
-        res.status(400).json({
-          error:
-            tag.status === 'active'
-              ? 'This sticker has already been activated and cannot be claimed again.'
-              : `This sticker cannot be activated (current status: ${tag.status}).`,
-        });
-        return;
-      }
-      if (!isActivationCredentialPending(cred.status)) {
-        res.status(400).json({
-          error: `Activation PIN is ${cred.status} and cannot be reused.`,
-        });
-        return;
-      }
-
-      const attempts = Number(cred.failedAttempts || 0);
-      if (!hasActivationPinAttemptsRemaining(attempts)) {
-        res.status(423).json({
-          error:
-            'This sticker has been locked due to repeated invalid PIN attempts. Please request a replacement activation credential.',
-        });
-        return;
-      }
-
       const normalized = normalizePin(pinInput);
       if (normalized.length < 8) {
         res.status(400).json({ error: 'Please enter the full 12-character activation PIN.' });
         return;
       }
-
-      const pinHashVersion =
-        cred.pinHashVersion === undefined ? 1 : cred.pinHashVersion;
-      if (pinHashVersion !== 1 && pinHashVersion !== 2) {
-        res.status(500).json({
-          error: 'Activation credential has an unsupported PIN hash version.',
-        });
-        return;
-      }
-
-      const pinMatches = verifyActivationPinHash(
-        normalized,
-        String(cred.pinSalt),
-        String(cred.activationPinHash),
-        pinHashVersion
-      );
-
-      if (!pinMatches) {
-        const nextAttempts = attempts + 1;
-        await commitWrites(
-          [
-            {
-              docPath: `tagActivationCredentials/${tagId}`,
-              data: {
-                failedAttempts: nextAttempts,
-                updatedAt: SERVER_TIMESTAMP_SENTINEL,
-              },
-              mergeFields: ['failedAttempts', 'updatedAt'],
-            },
-          ],
-          idToken
-        );
-        res.status(400).json({
-          error: `Incorrect activation PIN. ${Math.max(0, 5 - nextAttempts)} attempt(s) remaining before lockout.`,
-        });
-        return;
-      }
-
-      // Valid PIN -> consume PIN atomically and bind tag to authenticated user & vehicle
-      const pubSettings = (vehicle.publicDisplaySettings as Record<string, unknown>) || {};
       const auditId = generateId('aud');
-      await commitWrites(
-        [
-          {
-            docPath: `tagActivationCredentials/${tagId}`,
-            data: {
-              status: 'used',
-              usedBy: user.uid,
-              usedAt: new Date().toISOString(),
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-            mergeFields: ['status', 'usedBy', 'usedAt', 'updatedAt'],
-          },
-          {
-            docPath: `qrTags/${tagId}`,
-            data: {
-              status: 'active',
-              ownerId: user.uid,
-              vehicleId,
-              activatedAt: SERVER_TIMESTAMP_SENTINEL,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-            mergeFields: ['status', 'ownerId', 'vehicleId', 'activatedAt', 'updatedAt'],
-          },
-          {
-            docPath: `publicTagIndex/${String(tag.publicTokenHash)}`,
-            data: {
-              publicTokenHash: String(tag.publicTokenHash),
-              tagId,
-              vehicleId,
-              ...(vehicle.organizationId
-                ? { organizationId: String(vehicle.organizationId) }
-                : {}),
-              vehicleType: String(vehicle.vehicleType || 'car'),
-              brand: String(vehicle.brand || ''),
-              model: String(vehicle.model || ''),
-              colour: String(vehicle.colour || ''),
-              publicDescription: String(vehicle.description || ''),
-              status: 'active',
-              allowAnonymousMessages: pubSettings.allowAnonymousMessages !== false,
-              allowMaskedCalls: pubSettings.allowMaskedCalls === true,
-              allowEmergency: pubSettings.allowEmergency !== false,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-          },
-          {
-            docPath: `tagRouting/${tagId}`,
-            data: {
-              tagId,
-              ownerId: user.uid,
-              vehicleId,
-              ...(vehicle.organizationId
-                ? { organizationId: String(vehicle.organizationId) }
-                : {}),
-              status: 'active',
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-          },
-          {
-            docPath: `auditLogs/${auditId}`,
-            data: {
-              auditId,
-              actorId: user.uid,
-              action: 'PHYSICAL_TAG_ACTIVATED',
-              entityType: 'qrTag',
-              entityId: tagId,
-              details: { vehicleId },
-              timestamp: SERVER_TIMESTAMP_SENTINEL,
-            },
-          },
-        ],
-        idToken
-      );
+      const isAdmin = await isUserAdmin(user, idToken);
+      const adminDb = getAdminDb()!;
+      const activationResult = await adminDb.runTransaction(async (transaction) => {
+        const tagRef = adminDb.doc(`qrTags/${tagId}`);
+        const credentialRef = adminDb.doc(`tagActivationCredentials/${tagId}`);
+        const vehicleRef = adminDb.doc(`vehicles/${vehicleId}`);
+        const routingRef = adminDb.doc(`tagRouting/${tagId}`);
+        const [tagSnap, credentialSnap, vehicleSnap, routingSnap] = await Promise.all([
+          transaction.get(tagRef),
+          transaction.get(credentialRef),
+          transaction.get(vehicleRef),
+          transaction.get(routingRef),
+        ]);
+        if (!tagSnap.exists || !credentialSnap.exists) return { kind: 'not_found' as const };
+        if (!vehicleSnap.exists) return { kind: 'vehicle_forbidden' as const };
+
+        const tag = tagSnap.data() as Record<string, unknown>;
+        const credential = credentialSnap.data() as Record<string, unknown>;
+        const vehicle = vehicleSnap.data() as Record<string, unknown>;
+        if (vehicle.ownerId !== user.uid && !isAdmin) {
+          return { kind: 'vehicle_forbidden' as const };
+        }
+        if (tag.status !== 'pending_activation') {
+          return { kind: 'tag_not_pending' as const, status: String(tag.status || 'unknown') };
+        }
+        if (tag.ownerId && tag.ownerId !== user.uid && !isAdmin) {
+          return { kind: 'owner_conflict' as const };
+        }
+        if (routingSnap.exists) {
+          const routing = routingSnap.data() as Record<string, unknown>;
+          if (routing.status === 'active' && routing.ownerId !== user.uid && !isAdmin) {
+            return { kind: 'owner_conflict' as const };
+          }
+        }
+        if (!isActivationCredentialPending(credential.status)) {
+          return { kind: 'credential_not_pending' as const, status: String(credential.status || 'unknown') };
+        }
+        const publicTokenHash = sanitizeText(tag.publicTokenHash, 128);
+        if (!/^[a-f\d]{64}$/i.test(publicTokenHash)) {
+          return { kind: 'invalid_public_index' as const };
+        }
+
+        const attempts = Number(credential.failedAttempts || 0);
+        if (!hasActivationPinAttemptsRemaining(attempts)) {
+          return { kind: 'locked' as const };
+        }
+        const pinHashVersion = credential.pinHashVersion === undefined
+          ? 1
+          : credential.pinHashVersion;
+        if (pinHashVersion !== 1 && pinHashVersion !== 2) {
+          return { kind: 'unsupported_hash_version' as const };
+        }
+        const pinMatches = verifyActivationPinHash(
+          normalized,
+          String(credential.pinSalt || ''),
+          String(credential.activationPinHash || ''),
+          pinHashVersion
+        );
+        if (!pinMatches) {
+          const nextAttempts = attempts + 1;
+          transaction.set(credentialRef, {
+            failedAttempts: nextAttempts,
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+          return { kind: 'incorrect_pin' as const, nextAttempts };
+        }
+
+        const vehicleSettings = (vehicle.publicDisplaySettings as Record<string, unknown>) || {};
+        const organizationId = vehicle.organizationId ? String(vehicle.organizationId) : undefined;
+        const publicIndexRef = adminDb.doc(`publicTagIndex/${publicTokenHash}`);
+        transaction.set(credentialRef, {
+          status: 'used',
+          usedBy: user.uid,
+          usedAt: new Date().toISOString(),
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        transaction.set(tagRef, {
+          status: 'active',
+          ownerId: user.uid,
+          vehicleId,
+          activatedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        transaction.set(publicIndexRef, {
+          publicTokenHash,
+          tagId,
+          vehicleId,
+          ...(organizationId ? { organizationId } : {}),
+          vehicleType: String(vehicle.vehicleType || 'car'),
+          brand: String(vehicle.brand || ''),
+          model: String(vehicle.model || ''),
+          colour: String(vehicle.colour || ''),
+          publicDescription: String(vehicle.description || ''),
+          status: 'active',
+          allowAnonymousMessages: vehicleSettings.allowAnonymousMessages !== false,
+          allowMaskedCalls: vehicleSettings.allowMaskedCalls === true,
+          allowEmergency: vehicleSettings.allowEmergency !== false,
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        transaction.set(routingRef, {
+          tagId,
+          ownerId: user.uid,
+          vehicleId,
+          ...(organizationId ? { organizationId } : {}),
+          status: 'active',
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+        transaction.set(adminDb.doc(`auditLogs/${auditId}`), {
+          auditId,
+          actorId: user.uid,
+          action: 'PHYSICAL_TAG_ACTIVATED',
+          entityType: 'qrTag',
+          entityId: tagId,
+          details: { vehicleId },
+          timestamp: FieldValue.serverTimestamp(),
+        });
+        return { kind: 'activated' as const };
+      });
+
+      if (activationResult.kind === 'not_found') {
+        res.status(404).json({ error: 'Physical sticker record or activation credential not found.' });
+        return;
+      }
+      if (activationResult.kind === 'vehicle_forbidden') {
+        res.status(403).json({ error: 'Selected vehicle does not belong to your account.' });
+        return;
+      }
+      if (activationResult.kind === 'tag_not_pending') {
+        res.status(400).json({
+          error: activationResult.status === 'active'
+            ? 'This sticker has already been activated and cannot be claimed again.'
+            : `This sticker cannot be activated (current status: ${activationResult.status}).`,
+        });
+        return;
+      }
+      if (activationResult.kind === 'owner_conflict') {
+        res.status(403).json({ error: 'This sticker is already assigned to another owner.' });
+        return;
+      }
+      if (activationResult.kind === 'credential_not_pending') {
+        res.status(400).json({ error: `Activation PIN is ${activationResult.status} and cannot be reused.` });
+        return;
+      }
+      if (activationResult.kind === 'locked') {
+        res.status(423).json({
+          error: 'This sticker has been locked due to repeated invalid PIN attempts. Please request a replacement activation credential.',
+        });
+        return;
+      }
+      if (activationResult.kind === 'unsupported_hash_version') {
+        res.status(500).json({ error: 'Activation credential has an unsupported PIN hash version.' });
+        return;
+      }
+      if (activationResult.kind === 'invalid_public_index') {
+        res.status(409).json({ error: 'This sticker has invalid public routing data and cannot be activated.' });
+        return;
+      }
+      if (activationResult.kind === 'incorrect_pin') {
+        res.status(400).json({
+          error: `Incorrect activation PIN. ${Math.max(0, 5 - activationResult.nextAttempts)} attempt(s) remaining before lockout.`,
+        });
+        return;
+      }
 
       res.json({
         success: true,
@@ -3232,6 +3440,7 @@ export function createApiRouter() {
     mode: 'production' | 'test';
     idToken?: string;
     allowPhysicalProvisioning: boolean;
+    webhookEvent?: { documentIds: string[]; eventType: string };
   }) {
     const adminDb = getAdminDb();
     if (!adminDb) {
@@ -3257,13 +3466,20 @@ export function createApiRouter() {
     const orderRef = adminDb.doc(`orders/${params.orderId}`);
     const paymentRef = adminDb.doc(`payments/${paymentId}`);
     const claimRef = adminDb.doc(`paymentFulfilmentClaims/${paymentId}`);
+    const webhookEventRefs = params.webhookEvent?.documentIds.map((documentId) =>
+      adminDb.doc(`paymentWebhookEvents/${documentId}`)
+    ) || [];
 
     return adminDb.runTransaction(async (transaction) => {
-      const [orderSnap, paymentSnap, claimSnap] = await Promise.all([
+      const [orderSnap, paymentSnap, claimSnap, webhookEventSnaps] = await Promise.all([
         transaction.get(orderRef),
         transaction.get(paymentRef),
         transaction.get(claimRef),
+        Promise.all(webhookEventRefs.map((ref) => transaction.get(ref))),
       ]);
+      if (webhookEventSnaps.some((snap) => snap.exists)) {
+        return { alreadyPaid: true, alreadyProcessed: true, paymentId, provisionedTags: [] };
+      }
       if (!orderSnap.exists) {
         throw new Error('Order not found during atomic fulfilment.');
       }
@@ -3388,8 +3604,19 @@ export function createApiRouter() {
         if (!storedIdentityMatches && !paymentRecordMatches) {
           throw new Error('Order is already marked paid but the incoming payment identity does not match its verified payment record. Manual review is required.');
         }
+        if (params.webhookEvent) {
+          for (const webhookEventRef of webhookEventRefs) transaction.create(webhookEventRef, {
+            provider: params.provider,
+            eventType: params.webhookEvent.eventType,
+            orderId: params.orderId,
+            providerOrderId: params.providerOrderId,
+            providerPaymentId: authenticPaymentId,
+            processedAt: FieldValue.serverTimestamp(),
+          });
+        }
         return {
           alreadyPaid: true,
+          alreadyProcessed: false,
           paymentId,
           provisionedTags: [] as Array<{
             tagId: string;
@@ -3454,6 +3681,16 @@ export function createApiRouter() {
         status: 'reserved',
         createdAt: FieldValue.serverTimestamp(),
       });
+      if (params.webhookEvent) {
+        for (const webhookEventRef of webhookEventRefs) transaction.create(webhookEventRef, {
+          provider: params.provider,
+          eventType: params.webhookEvent.eventType,
+          orderId: params.orderId,
+          providerOrderId: params.providerOrderId,
+          providerPaymentId: authenticPaymentId,
+          processedAt: FieldValue.serverTimestamp(),
+        });
+      }
 
       let remainingToCreate = totalTags;
       if (tagType === 'digital' && targetTagId) {
@@ -3624,6 +3861,7 @@ export function createApiRouter() {
 
       return {
         alreadyPaid: false,
+        alreadyProcessed: false,
         paymentId,
         provisionedTags,
       };
@@ -3646,10 +3884,9 @@ export function createApiRouter() {
     const shippingDetails = req.body?.shippingDetails || {};
     const targetTagId = sanitizeText(req.body?.tagId || shippingDetails?.targetTagId, 128);
 
-    const [flags, runtimeGateways] = await Promise.all([
-      getFeatureFlags(idToken),
-      getRuntimePaymentGateways(idToken),
-    ]);
+    const flags = await readFlags(res, idToken);
+    if (!flags) return;
+    const runtimeGateways = await getRuntimePaymentGateways(idToken);
 
     if (!flags.storeOrders && !(targetTagId && flags.digitalQrGeneration)) {
       res.status(403).json({
@@ -4566,6 +4803,198 @@ export function createApiRouter() {
   });
 
   // Razorpay Webhook Handler with Raw-Body HMAC Verification & Idempotent Reconciliation
+  router.get('/webhooks/notifications/meta', (req: Request, res: Response) => {
+    const verifyToken = process.env.META_WHATSAPP_WEBHOOK_VERIFY_TOKEN || '';
+    if (
+      !verifyToken ||
+      req.query['hub.mode'] !== 'subscribe' ||
+      !verifyCallbackToken(req.query['hub.verify_token'], verifyToken)
+    ) {
+      res.sendStatus(403);
+      return;
+    }
+    const challenge = req.query['hub.challenge'];
+    if (typeof challenge !== 'string' || challenge.length === 0) {
+      res.status(400).send('Invalid webhook challenge.');
+      return;
+    }
+    res.type('text/plain').send(challenge);
+  });
+
+  router.post('/webhooks/notifications/meta', async (req: RawBodyRequest, res: Response) => {
+    const appSecret = process.env.META_WHATSAPP_APP_SECRET || '';
+    if (!req.rawBody || !verifyMetaWebhookSignature(req.rawBody, req.headers['x-hub-signature-256'], appSecret)) {
+      res.status(401).json({ error: 'Invalid notification callback authentication.' });
+      return;
+    }
+    try {
+      const payload = req.body;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !Array.isArray(payload.entry)) {
+        res.status(400).json({ error: 'Malformed Meta callback payload.' });
+        return;
+      }
+      const entries = payload.entry as Array<Record<string, unknown>>;
+      if (entries.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry) || !Array.isArray(entry.changes))) {
+        res.status(400).json({ error: 'Malformed Meta callback entry.' });
+        return;
+      }
+      const outcomes: string[] = [];
+      for (const entry of entries) {
+        const changes = entry.changes as unknown[];
+        if (changes.some((change) => !change || typeof change !== 'object' || Array.isArray(change))) {
+          res.status(400).json({ error: 'Malformed Meta callback change.' });
+          return;
+        }
+        for (const change of changes) {
+          const value = (change as Record<string, unknown>).value;
+          if (!value || typeof value !== 'object' || Array.isArray(value)) {
+            res.status(400).json({ error: 'Malformed Meta callback change value.' });
+            return;
+          }
+          const rawStatuses = (value as Record<string, unknown>).statuses;
+          if (rawStatuses === undefined) continue;
+          if (!Array.isArray(rawStatuses) || rawStatuses.some((status) => !status || typeof status !== 'object' || Array.isArray(status))) {
+            res.status(400).json({ error: 'Malformed Meta callback statuses.' });
+            return;
+          }
+          const statuses = rawStatuses as Array<Record<string, unknown>>;
+          for (const status of statuses) {
+            const providerId = sanitizeText(status?.id, 200);
+            const state = normalizeMetaStatus(status?.status);
+            const timestamp = sanitizeText(status?.timestamp, 32);
+            if (!providerId || !timestamp || state === 'unknown') continue;
+            outcomes.push(await applyProviderStatus({
+              provider: 'meta',
+              providerId,
+              eventIdentity: `${providerId}:${state}:${timestamp}`,
+              status: state,
+              safeRawStatus: state,
+            }));
+          }
+        }
+      }
+      res.json({ received: true, processed: outcomes.length });
+    } catch {
+      res.status(500).json({ error: 'Notification callback processing failed.' });
+    }
+  });
+
+  router.post('/webhooks/notifications/msg91', async (req: Request, res: Response) => {
+    const allowedIps = (process.env.MSG91_CALLBACK_ALLOWED_IPS || '').split(',').map((ip) => ip.trim()).filter(Boolean);
+    const callbackPeer = req.socket.remoteAddress || '';
+    if (
+      !verifyCallbackAuthorization(req.headers.authorization, process.env.MSG91_CALLBACK_TOKEN || '') ||
+      allowedIps.length === 0 ||
+      !isAllowedProviderCallbackIp(callbackPeer, allowedIps, process.env.CARPING_CALLBACK_IP_MODE || '')
+    ) {
+      res.status(401).json({ error: 'Invalid notification callback authentication.' });
+      return;
+    }
+    try {
+      let reports: Array<Record<string, unknown>> = [];
+      let body: unknown = req.body;
+      if (body && typeof body === 'object' && !Array.isArray(body) &&
+        typeof (body as Record<string, unknown>).data === 'string') {
+        try {
+          const parsed = JSON.parse((body as Record<string, string>).data) as unknown;
+          body = parsed;
+        } catch {
+          res.status(400).json({ error: 'Malformed MSG91 callback payload.' });
+          return;
+        }
+      }
+      if (Array.isArray(body)) {
+        if (!body.every((item) => item && typeof item === 'object' && !Array.isArray(item))) {
+          res.status(400).json({ error: 'Unsupported MSG91 callback payload.' });
+          return;
+        }
+        reports = body.flatMap((item) => {
+          const record = item as Record<string, unknown>;
+          if (Array.isArray(record.report)) {
+            return record.report.map((report) => ({
+              ...(report && typeof report === 'object' ? report as Record<string, unknown> : {}),
+              requestId: (report as Record<string, unknown> | null)?.requestId || record.requestId,
+            }));
+          }
+          if (Array.isArray(record.data)) return record.data as Array<Record<string, unknown>>;
+          return [record];
+        });
+      } else if (body && typeof body === 'object') {
+        const record = body as Record<string, unknown>;
+        if (Array.isArray(record.data)) reports = record.data as Array<Record<string, unknown>>;
+        else if (typeof record.data === 'string') {
+          res.status(400).json({ error: 'Unsupported MSG91 callback payload.' });
+          return;
+        } else reports = [record];
+      } else {
+        res.status(400).json({ error: 'Unsupported MSG91 callback payload.' });
+        return;
+      }
+      if (reports.length === 0 || reports.some((report) => !report || typeof report !== 'object' || Array.isArray(report))) {
+        res.status(400).json({ error: 'Unsupported MSG91 callback payload.' });
+        return;
+      }
+      if (reports.some((report) => {
+        const id = report.requestId || report.message_uuid;
+        const status = report.status ?? report.description ?? report.desc ?? report.event;
+        return typeof id !== 'string' || !id || id.length > 200 ||
+          !(typeof status === 'string' || typeof status === 'number');
+      })) {
+        res.status(400).json({ error: 'Malformed MSG91 callback report.' });
+        return;
+      }
+      const outcomes: string[] = [];
+      for (const report of reports) {
+        const providerId = sanitizeText(report.requestId || report.message_uuid, 200);
+        const rawStatus = report.status ?? report.description ?? report.desc ?? report.event;
+        const state = normalizeMsg91Status(report.status ?? report.event, report.description ?? report.desc);
+        const eventIdentity = sanitizeText(report.eventId || report.event_id, 160) || `${providerId}:${String(rawStatus)}:${String(report.date || report.ts || '')}`;
+        if (!providerId || state === 'unknown') continue;
+        outcomes.push(await applyProviderStatus({
+          provider: 'msg91', providerId, eventIdentity, status: state,
+          safeRawStatus: String(rawStatus || state),
+        }));
+      }
+      res.json({ received: true, processed: outcomes.length });
+    } catch {
+      res.status(500).json({ error: 'Notification callback processing failed.' });
+    }
+  });
+
+  router.post('/webhooks/notifications/exotel', async (req: Request, res: Response) => {
+    const allowedIps = (process.env.EXOTEL_CALLBACK_ALLOWED_IPS || '').split(',').map((ip) => ip.trim()).filter(Boolean);
+    // Use the socket peer only; never trust client-provided forwarded-IP headers.
+    const remoteAddress = req.socket.remoteAddress || '';
+    if (
+      !verifyCallbackAuthorization(req.headers.authorization, process.env.EXOTEL_CALLBACK_TOKEN || '') ||
+      allowedIps.length === 0 ||
+      !isAllowedProviderCallbackIp(remoteAddress, allowedIps, process.env.CARPING_CALLBACK_IP_MODE || '')
+    ) {
+      res.status(401).json({ error: 'Invalid notification callback authentication.' });
+      return;
+    }
+    const providerId = sanitizeText(req.body?.CallSid || req.body?.call_sid, 200);
+    const rawState = req.body?.Status || req.body?.status || req.body?.call_state;
+    const state = normalizeExotelCallStatus(rawState);
+    if (!providerId || state === 'unknown') {
+      res.status(400).json({ error: 'Malformed call status callback.' });
+      return;
+    }
+    const timestamp = sanitizeText(req.body?.DateUpdated || req.body?.date_updated, 80);
+    // Exotel payloads handled here provide CallSid, Status, and optionally DateUpdated;
+    // no stable provider event ID is supplied by this callback shape.
+    const eventIdentity = exotelCallbackEventIdentity(providerId, state, timestamp);
+    try {
+      const result = await applyProviderStatus({
+        provider: 'exotel', providerId, eventIdentity, status: state,
+        safeRawStatus: String(rawState || state),
+      });
+      res.json({ received: true, result });
+    } catch {
+      res.status(500).json({ error: 'Notification callback processing failed.' });
+    }
+  });
+
   router.post('/webhooks/razorpay', async (req: RawBodyRequest, res: Response) => {
     const signature = String(req.headers['x-razorpay-signature'] || '');
     if (!Buffer.isBuffer(req.rawBody) || req.rawBody.length === 0) {
@@ -4652,6 +5081,15 @@ export function createApiRouter() {
         return;
       }
 
+      const razorpayEventId = sanitizeText(req.headers['x-razorpay-event-id'], 160);
+      const signedEventIdentity = `${event}:${carpingOrderId}:${providerOrderId}:${providerPaymentId}:${String(req.body?.created_at || '')}`;
+      const webhookEventDocumentIds = [
+        paymentWebhookEventDocumentId('razorpay', signedEventIdentity),
+        ...(razorpayEventId
+          ? [paymentWebhookEventDocumentId('razorpay-event-id', razorpayEventId)]
+          : []),
+      ];
+
       if (event === 'order.paid' || event === 'payment.captured') {
         if (!providerPaymentId) {
           res.status(400).json({ error: 'Razorpay webhook has no provider payment ID.' });
@@ -4693,6 +5131,7 @@ export function createApiRouter() {
           providerPaymentId,
           mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
           allowPhysicalProvisioning: true,
+          webhookEvent: { documentIds: webhookEventDocumentIds, eventType: event },
         });
 
         res.json({
@@ -4700,6 +5139,7 @@ export function createApiRouter() {
           event,
           orderId: carpingOrderId,
           alreadyPaid: result.alreadyPaid,
+          alreadyProcessed: result.alreadyProcessed,
           paymentId: result.paymentId,
         });
         return;
@@ -4728,30 +5168,43 @@ export function createApiRouter() {
           0,
           120
         );
-        const existingFail = await getDocByPath(`payments/${paymentId}`);
-        if (!existingFail) {
-          await commitWrites([
-            {
-              docPath: `payments/${paymentId}`,
-              data: {
-                paymentId,
-                orderId: carpingOrderId,
-                userId: String(order.userId),
-                provider: 'razorpay',
-                providerOrderId,
-                providerPaymentId,
-                amount: Number(order.totalAmount || 0),
-                currency: 'INR',
-                status: 'failed',
-                mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
-                createdAt: SERVER_TIMESTAMP_SENTINEL,
-              },
+        const recorded = await recordWebhookEvent({
+          provider: 'razorpay',
+          documentIds: webhookEventDocumentIds,
+          eventType: event,
+          orderId: carpingOrderId,
+          providerOrderId,
+          providerPaymentId,
+          paymentRecord: {
+            documentId: paymentId,
+            data: {
+              paymentId,
+              orderId: carpingOrderId,
+              userId: String(order.userId),
+              provider: 'razorpay',
+              providerOrderId,
+              providerPaymentId,
+              amount: Number(order.totalAmount || 0),
+              currency: 'INR',
+              status: 'failed',
+              mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
+              createdAt: FieldValue.serverTimestamp(),
             },
-          ]);
-        }
+          },
+        });
+        res.json({ received: true, event, alreadyProcessed: !recorded });
+        return;
       }
 
-      res.json({ received: true, event });
+      const recorded = await recordWebhookEvent({
+        provider: 'razorpay',
+        documentIds: webhookEventDocumentIds,
+        eventType: event || 'unknown',
+        orderId: carpingOrderId,
+        providerOrderId,
+        providerPaymentId,
+      });
+      res.json({ received: true, event, alreadyProcessed: !recorded });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Webhook processing failed',
@@ -4762,6 +5215,10 @@ export function createApiRouter() {
   // Easebuzz callback verification
   router.post('/webhooks/easebuzz', async (req: Request, res: Response) => {
     try {
+      if (!getAdminDb()) {
+        res.status(503).json({ error: 'Firebase Admin SDK is required for webhook reconciliation.' });
+        return;
+      }
       const body = req.body || {};
       const txnid = sanitizeText(body.txnid, 128);
       if (!txnid) {
@@ -4832,8 +5289,20 @@ export function createApiRouter() {
         providerPaymentId: easepayid,
         mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
         allowPhysicalProvisioning: true,
+        webhookEvent: {
+          documentIds: [paymentWebhookEventDocumentId(
+            'easebuzz',
+            `success:${txnid}:${easepayid}`
+          )],
+          eventType: 'payment.success',
+        },
       });
-      res.json({ received: true, orderId: txnid, alreadyPaid: result.alreadyPaid });
+      res.json({
+        received: true,
+        orderId: txnid,
+        alreadyPaid: result.alreadyPaid,
+        alreadyProcessed: result.alreadyProcessed,
+      });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Easebuzz callback processing failed',
@@ -4929,6 +5398,21 @@ export function createApiRouter() {
         return;
       }
 
+      if (!isFreshCashfreeWebhookTimestamp(timestamp)) {
+        res.status(400).json({ error: 'Cashfree webhook timestamp is invalid or outside the five-minute acceptance window.' });
+        return;
+      }
+
+      const eventType = sanitizeText(req.body?.type, 120) || `payment.${paymentStatus.toLowerCase()}`;
+      const cashfreeEventId = sanitizeText(req.body?.event_id || req.body?.eventId, 160);
+      const cashfreeIdentity = `${eventType}:${carpingOrderId}:${cfPayId}:${paymentStatus}`;
+      const webhookEventDocumentIds = [
+        paymentWebhookEventDocumentId('cashfree', cashfreeIdentity),
+        ...(cashfreeEventId
+          ? [paymentWebhookEventDocumentId('cashfree-event-id', cashfreeEventId)]
+          : []),
+      ];
+
       if (paymentStatus === 'SUCCESS' && carpingOrderId) {
         const order = orderForSecret;
         if (String(cfPayment.payment_currency || '') !== 'INR') {
@@ -4956,12 +5440,26 @@ export function createApiRouter() {
           providerPaymentId: cfPayId,
           mode: order.paymentGatewayMode === 'live' ? 'production' : 'test',
           allowPhysicalProvisioning: true,
+          webhookEvent: { documentIds: webhookEventDocumentIds, eventType },
         });
-        res.json({ received: true, orderId: carpingOrderId, alreadyPaid: result.alreadyPaid });
+        res.json({
+          received: true,
+          orderId: carpingOrderId,
+          alreadyPaid: result.alreadyPaid,
+          alreadyProcessed: result.alreadyProcessed,
+        });
         return;
       }
 
-      res.json({ received: true, status: paymentStatus });
+      const recorded = await recordWebhookEvent({
+        provider: 'cashfree',
+        documentIds: webhookEventDocumentIds,
+        eventType,
+        orderId: carpingOrderId,
+        providerOrderId: savedProviderOrderId,
+        providerPaymentId: cfPayId,
+      });
+      res.json({ received: true, status: paymentStatus, alreadyProcessed: !recorded });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Cashfree webhook processing failed',
@@ -5952,7 +6450,8 @@ export function createApiRouter() {
       return;
     }
 
-    const flags = await getFeatureFlags(idToken);
+    const flags = await readFlags(res, idToken);
+    if (!flags) return;
     if (!flags.societyDirectoryAutocomplete) {
       res.status(403).json({
         error: 'Society directory requests are currently disabled by the administrator.',

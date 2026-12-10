@@ -1,10 +1,8 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createApiRouter } from './server/api/routes.ts';
-import {
-  isUsingDefaultPinPepper,
-  validateActivationPinPepperConfiguration,
-} from './server/services/securityService.ts';
+import { mountMetaWebhookRouter } from './server/api/metaWebhookRoutes.ts';
+import { validateActivationPinPepperConfiguration } from './server/services/securityService.ts';
 
 function normalizeOrigin(raw: string): string {
   try {
@@ -46,11 +44,6 @@ async function startServer() {
   const allowedOrigins = buildAllowedOrigins(isProd);
 
   validateActivationPinPepperConfiguration();
-  if (isProd && isUsingDefaultPinPepper()) {
-    console.warn(
-      '[CarPing] Warning: CARPING_PIN_PEPPER is not set; using fallback pepper. Configure a 32+ byte CARPING_PIN_PEPPER secret in Render.'
-    );
-  }
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -102,6 +95,9 @@ async function startServer() {
       },
     })
   );
+
+  // Meta's signed status callback is isolated from the broader API notification routes.
+  mountMetaWebhookRouter(app);
 
   // Mount CarPing REST API
   app.use('/api', createApiRouter());

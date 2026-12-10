@@ -419,6 +419,47 @@ service cloud.firestore {
         d.createdAt is timestamp;
     }
 
+    function isAnonymousChatFeatureEnabled() {
+      let settingsPath = /databases/$(database)/documents/applicationSettings/feature_flags;
+      return !exists(settingsPath) ||
+        (
+          'flags' in get(settingsPath).data &&
+          get(settingsPath).data.flags is map &&
+          (!('anonymousChat' in get(settingsPath).data.flags) ||
+            get(settingsPath).data.flags.anonymousChat == true)
+        ) ||
+        (
+          !('flags' in get(settingsPath).data) &&
+          (!('anonymousChat' in get(settingsPath).data) ||
+            get(settingsPath).data.anonymousChat == true)
+        );
+    }
+
+    function isTagAnonymousMessagingEnabled(tagId) {
+      let tagPath = /databases/$(database)/documents/qrTags/$(tagId);
+      return exists(tagPath) &&
+        'publicTokenHash' in get(tagPath).data &&
+        exists(/databases/$(database)/documents/publicTagIndex/$(get(tagPath).data.publicTokenHash)) &&
+        (!('allowAnonymousMessages' in get(/databases/$(database)/documents/publicTagIndex/$(get(tagPath).data.publicTokenHash)).data) ||
+          get(/databases/$(database)/documents/publicTagIndex/$(get(tagPath).data.publicTokenHash)).data.allowAnonymousMessages == true);
+    }
+
+    function canCreateAnonymousChatForAlert(alertId) {
+      let alertPath = /databases/$(database)/documents/alerts/$(alertId);
+      return isAnonymousChatFeatureEnabled() &&
+        existsAfter(alertPath) &&
+        'tagId' in getAfter(alertPath).data &&
+        isTagAnonymousMessagingEnabled(getAfter(alertPath).data.tagId);
+    }
+
+    function canReadAnonymousChatForAlert(alertId) {
+      let alertPath = /databases/$(database)/documents/alerts/$(alertId);
+      return isAnonymousChatFeatureEnabled() &&
+        exists(alertPath) &&
+        'tagId' in get(alertPath).data &&
+        isTagAnonymousMessagingEnabled(get(alertPath).data.tagId);
+    }
+
     function isValidEmergencyContact(d) {
       return d.keys().hasAll(['contactId', 'ownerId', 'name', 'phone', 'relationship', 'consentGiven', 'createdAt', 'updatedAt']) &&
         d.keys().hasOnly(['contactId', 'ownerId', 'name', 'phone', 'relationship', 'notifyOnEmergency', 'consentGiven', 'createdAt', 'updatedAt']) &&
@@ -961,13 +1002,18 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow get: if isValidId(conversationId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(conversationId) && isSignedIn() &&
+        canReadAnonymousChatForAlert(existing().alertId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && canReadAnonymousChatForAlert(existing().alertId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
       allow create: if isValidId(conversationId) &&
         isValidConversation(incoming()) &&
+        canCreateAnonymousChatForAlert(incoming().alertId) &&
         existsAfter(/databases/$(database)/documents/alerts/$(incoming().alertId)) &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(conversationId) && isVerifiedEmail() && isValidConversation(incoming()) && (
+      allow update: if isValidId(conversationId) && isVerifiedEmail() &&
+        canReadAnonymousChatForAlert(existing().alertId) && isValidConversation(incoming()) && (
         isAdmin() || (
           existing().ownerId == request.auth.uid &&
           incoming().ownerId == existing().ownerId &&
@@ -980,16 +1026,21 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get, list: if isValidId(conversationId) && isSignedIn() && (
+          canReadAnonymousChatForAlert(get(/databases/$(database)/documents/conversations/$(conversationId)).data.alertId) && (
           get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid ||
           isAdmin()
+          )
         );
         allow create: if isValidId(conversationId) && isValidId(messageId) &&
           isValidMessage(incoming()) &&
           incoming().conversationId == conversationId &&
           incoming().createdAt == request.time && (
-            isAdmin() ||
-            (isSignedIn() && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid && incoming().senderType == 'owner') ||
-            (incoming().senderType == 'visitor' && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)))
+            canCreateAnonymousChatForAlert(getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.alertId) &&
+            (
+              isAdmin() ||
+              (isSignedIn() && get(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid && incoming().senderType == 'owner') ||
+              (incoming().senderType == 'visitor' && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)))
+            )
           );
         allow update, delete: if isAdmin();
       }
@@ -997,14 +1048,17 @@ service cloud.firestore {
 
     match /publicConversations/{visitorTokenHash} {
       // Strictly token-gated by 256-bit SHA-256 hash; never listable!
-      allow get: if isValidId(visitorTokenHash);
+      allow get: if isValidId(visitorTokenHash) &&
+        canReadAnonymousChatForAlert(existing().alertId);
       allow list: if false;
       allow create: if isValidId(visitorTokenHash) &&
         isValidPublicConversation(incoming()) &&
+        canCreateAnonymousChatForAlert(incoming().alertId) &&
         incoming().visitorTokenHash == visitorTokenHash &&
         incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(visitorTokenHash) && isValidPublicConversation(incoming()) && (
         isAdmin() || (
+          canReadAnonymousChatForAlert(existing().alertId) &&
           incoming().visitorTokenHash == existing().visitorTokenHash &&
           incoming().conversationId == existing().conversationId &&
           incoming().createdAt == existing().createdAt &&
@@ -1015,10 +1069,12 @@ service cloud.firestore {
       allow delete: if isAdmin();
 
       match /messages/{messageId} {
-        allow get, list: if isValidId(visitorTokenHash);
+      allow get, list: if isValidId(visitorTokenHash) &&
+        canReadAnonymousChatForAlert(get(/databases/$(database)/documents/publicConversations/$(visitorTokenHash)).data.alertId);
         allow create: if isValidId(visitorTokenHash) && isValidId(messageId) &&
           isValidMessage(incoming()) &&
-          incoming().createdAt == request.time;
+        incoming().createdAt == request.time &&
+        canCreateAnonymousChatForAlert(getAfter(/databases/$(database)/documents/publicConversations/$(visitorTokenHash)).data.alertId);
         allow update, delete: if isAdmin();
       }
     }
@@ -1088,6 +1144,12 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Provider webhook receipts are durable backend idempotency records.
+    // Browser clients must never inspect or mutate them.
+    match /paymentWebhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
     match /supportTickets/{ticketId} {
       allow get: if isValidId(ticketId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
@@ -1141,6 +1203,24 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
       allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // Notification history is backend-authored. Owners may read only their own
+    // status records; provider mappings and callback receipts remain private.
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    match /notificationProviderIds/{providerMappingId} {
+      allow read, write: if false;
+    }
+
+    match /notificationCallbackEvents/{eventId} {
+      allow read, write: if false;
     }
   }
 }

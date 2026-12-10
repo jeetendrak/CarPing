@@ -23,8 +23,82 @@
 ## Optional External Provider Credentials
 Configure these in `.env` / Cloud Run secrets for production delivery:
 - `FIREBASE_SERVICE_ACCOUNT_KEY` — Firebase Admin SDK service account JSON
-- `CARPING_PIN_PEPPER` — Strong 32+ byte secret pepper for physical PIN hashing
+- `CARPING_PIN_PEPPER` — Required for production API startup: random secret of at least 32 UTF-8 bytes, stored in the deployment secret manager
 - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` — Live Razorpay payments
-- `WHATSAPP_API_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` — Official WhatsApp Business API
-- `SMS_PROVIDER_API_KEY`, `EMAIL_SMTP_URL` — SMS & Email providers
-- `MASKED_CALLING_PROVIDER`, `MASKED_CALLING_API_KEY`, `MASKED_CALLING_RELAY_NUMBER` — Masked calling telephony bridge
+- `EMAIL_SMTP_URL` — Existing email provider (SMTP delivery)
+
+### Notification providers — Stage 5 mock-only
+
+WhatsApp (Meta Cloud API), SMS (MSG91), and masked calling (Exotel) use isolated
+provider adapters and durable server-authored notification records. `CARPING_NOTIFICATION_MODE`
+defaults to `mock`. All outbound Meta, MSG91, and Exotel transport is deliberately
+blocked in this phase, even if credentials are present. Mock responses are labeled
+`simulated`; they never mean sent, delivered, or connected. The single outbound
+transport boundary throws before making a request.
+
+Meta templates are fixed to CarPing's alert parameter mapping; arbitrary template
+names and user-written message bodies are not accepted. Meta delivery callbacks
+require the raw-body `X-Hub-Signature-256` HMAC and the configured verification token.
+MSG91 SMS uses its v5 Flow API template ID and DLT template ID; the current MSG91
+v2/v3 SMS delivery report formats are parsed and correlated by provider request ID.
+The documented v4 example lacks a request ID, so it is not accepted for correlation.
+As MSG91
+does not document a signed SMS delivery callback, the handler requires a separate
+unguessable callback token, a confirmed source IP allowlist, and a previously mapped
+provider request. MSG91 source ranges are not embedded or guessed; obtain them from
+the provider before enabling callback delivery.
+The approved MSG91 flow must map its five variables in this order: alert reference,
+vehicle label, issue category, urgency, and dashboard path (`VAR1` through `VAR5`).
+Exotel call status callbacks require both a callback token and an exact source IP
+allowlist. Callback tokens use an `Authorization: Bearer` header and are not placed
+in callback URLs. The app checks the TCP socket peer address and ignores forwarded-IP
+headers. Callback routes fail closed unless `CARPING_CALLBACK_IP_MODE` is exactly
+`direct_peer` and every allowlist entry is a literal IP address. The checked-in Render
+manifest does not establish whether providers connect directly or through a proxy;
+do not set this mode until the actual ingress path and source address are verified.
+Behind a proxy, callbacks remain blocked unless a separately reviewed trusted-ingress
+design is implemented. Exotel source ranges must be confirmed with its support team.
+
+Masked-call alerts must match the tag's current owner, remain in `new`, `acknowledged`,
+or `in_progress`, and be no older than 15 minutes. Mock call records store
+`participantConsentStatus: unverified`; the caller's consent checkbox does not prove
+control of the submitted number. Exotel request building and provider-ID attachment
+require verified consent. A server-side phone-control verification workflow and its
+durable verification record are required before real calling can be implemented.
+
+No provider accounts, credentials, templates, callback URLs, sandbox settings, or
+paid services were configured for this phase. Before any future sandbox phase,
+obtain approval for the provider accounts and credentials; complete Meta business
+verification and template approval; complete MSG91 sender/header and Indian DLT
+entity/template registration; confirm the Exotel account region, enabled virtual
+number, masking flow, and callback source IPs; then configure callback secrets in a
+backend secret manager. Provider callback registration and sandbox communication
+require separate user authorization. See the official [Meta WhatsApp Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview),
+[MSG91 SMS API](https://docs.msg91.com/en/sms/send-sms), [MSG91 SMS delivery reports](https://msg91.com/help/webhooks/how-can-i-get-the-delivery-reports-on-my-webhook-url),
+and [Exotel call and webhook security docs](https://developer.exotel.com/docs/references/authentication).
+
+The current provider implementation only simulates notification/call requests.
+Provider acceptance/delivery status and live call operations remain future work
+until real transport is separately authorized and the provider-specific setup above
+is complete.
+
+The shared notification transport boundary rejects Meta, MSG91, and Exotel requests
+before network I/O. Do not add direct provider `fetch`, SDK, or HTTP-client calls;
+real transport requires separate authorization and a reviewed implementation.
+
+Message statuses follow `simulated` in mock mode; a future provider response may
+advance to `accepted`, while provider callbacks advance to `sent`, `delivered`, or
+`failed`. Call statuses follow `simulated`, then `requested`/`initiated`, `ringing`,
+`answered`, and `completed` or `failed`. Terminal success/failure does not regress;
+unknown states remain unknown. Callback receipts and stable notification IDs provide
+deduplication. Stage 5 has no retry worker; reliable retries require a separately
+tested bounded-backoff worker/outbox before any provider transport is enabled.
+
+### Production API Startup Requirements
+
+Set `NODE_ENV=production` explicitly for every production API process. The startup
+guard checks this value and exits before opening its listener if `CARPING_PIN_PEPPER`
+is missing or shorter than 32 UTF-8 bytes. Do not put the production pepper in this
+repository or in a frontend `VITE_*` variable. The checked-in Render production and
+staging manifests declare `NODE_ENV=production` and require `CARPING_PIN_PEPPER` to
+be supplied outside the manifest. Verify the actual deployment environment separately.

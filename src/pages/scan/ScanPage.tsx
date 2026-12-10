@@ -72,11 +72,13 @@ export function ScanPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const [submitted, setSubmitted] = useState<{
+    alertId: string;
     referenceId: string;
     issueCategory: string;
     submittedAt: string;
-    conversationToken: string;
-    conversationUrl: string;
+    conversationToken?: string;
+    conversationUrl?: string;
+    conversationError?: string;
     notificationStatus: {
       inApp: { status: string; detail: string };
       email: { status: string; detail: string; mode: string };
@@ -180,11 +182,13 @@ export function ScanPage() {
       });
       if (isJsonResponse(res)) {
         const data = await parseJsonResponse<{
+          alertId: string;
           referenceId: string;
           issueCategory: string;
           submittedAt: string;
-          conversationToken: string;
-          conversationUrl: string;
+          conversationToken?: string;
+          conversationUrl?: string;
+          conversationError?: string;
           notificationStatus: {
             inApp: { status: string; detail: string };
             email: { status: string; detail: string; mode: string };
@@ -206,6 +210,27 @@ export function ScanPage() {
       }
       const publicTag = pubSnap.data() as Record<string, unknown>;
       const tagId = String(publicTag.tagId);
+      let authoritativeAnonymousChatEnabled = false;
+      try {
+        const flagsSnap = await getDoc(doc(db, 'applicationSettings', 'feature_flags'));
+        if (!flagsSnap.exists()) {
+          authoritativeAnonymousChatEnabled = true;
+        } else {
+          const settings = flagsSnap.data();
+          const storedFlags = settings.flags && typeof settings.flags === 'object'
+            ? settings.flags as Record<string, unknown>
+            : settings;
+          authoritativeAnonymousChatEnabled =
+            typeof storedFlags.anonymousChat === 'boolean'
+              ? storedFlags.anonymousChat
+              : true;
+        }
+      } catch {
+        // Keep alert submission available, but never create chat on an unreadable flag.
+        authoritativeAnonymousChatEnabled = false;
+      }
+      const anonymousMessagingAvailable =
+        authoritativeAnonymousChatEnabled && publicTag.allowAnonymousMessages !== false;
       const routingSnap = await getDoc(doc(db, 'tagRouting', tagId));
       if (!routingSnap.exists() || routingSnap.data().status !== 'active') {
         throw new Error('Vehicle routing is inactive for this tag.');
@@ -213,10 +238,10 @@ export function ScanPage() {
       const routing = routingSnap.data() as Record<string, unknown>;
 
       const alertId = generateIdBrowser('alt');
-      const conversationId = generateIdBrowser('conv');
-      const messageId = generateIdBrowser('msg');
-      const visitorSecureToken = generateSecureTokenBrowser(24);
-      const visitorTokenHash = await sha256HexBrowser(visitorSecureToken);
+      const conversationId = anonymousMessagingAvailable ? generateIdBrowser('conv') : undefined;
+      const messageId = anonymousMessagingAvailable ? generateIdBrowser('msg') : undefined;
+      const visitorSecureToken = anonymousMessagingAvailable ? generateSecureTokenBrowser(24) : undefined;
+      const visitorTokenHash = visitorSecureToken ? await sha256HexBrowser(visitorSecureToken) : undefined;
       const vehicleLabel =
         [publicTag.colour, publicTag.brand, publicTag.model].filter(Boolean).join(' ').trim() ||
         'Registered Vehicle';
@@ -241,12 +266,13 @@ export function ScanPage() {
           : {}),
         urgency,
         visitorReference: `VIS-${alertId.slice(-6).toUpperCase()}`,
-        conversationId,
+        ...(conversationId ? { conversationId } : {}),
         status: 'new',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
+      if (anonymousMessagingAvailable && conversationId && messageId && visitorTokenHash) {
       batch.set(doc(db, 'conversations', conversationId), {
         conversationId,
         alertId,
@@ -289,15 +315,21 @@ export function ScanPage() {
         deliveryStatus: 'sent',
         createdAt: serverTimestamp(),
       });
+      }
 
       await batch.commit();
 
       setSubmitted({
+        alertId,
         referenceId: `CP-${alertId.slice(-6).toUpperCase()}`,
         issueCategory: selectedIssue,
         submittedAt: new Date().toISOString(),
-        conversationToken: visitorSecureToken,
-        conversationUrl: `/conversation/${visitorSecureToken}`,
+        ...(conversationId && visitorSecureToken
+          ? {
+              conversationToken: visitorSecureToken,
+              conversationUrl: `/conversation/${visitorSecureToken}`,
+            }
+          : { conversationError: 'Anonymous chat is disabled.' }),
         notificationStatus: {
           inApp: { status: 'delivered', detail: 'Alert saved to owner dashboard' },
           email: {
@@ -333,6 +365,7 @@ export function ScanPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           publicToken,
+          alertId: submitted?.alertId,
           visitorPhone,
           consent: callConsent,
         }),
@@ -346,7 +379,7 @@ export function ScanPage() {
   };
 
   const copyConversationLink = () => {
-    if (!submitted) return;
+    if (!submitted?.conversationUrl) return;
     const full = `${window.location.origin}${submitted.conversationUrl}`;
     void navigator.clipboard.writeText(full);
     setCopied(true);
@@ -629,7 +662,7 @@ export function ScanPage() {
               </p>
             </div>
 
-            {anonymousChatEnabled ? (
+            {anonymousChatEnabled && scanData?.capabilities?.allowAnonymousMessages && submitted.conversationUrl ? (
               <div className="space-y-3">
                 <Link
                   to={submitted.conversationUrl}

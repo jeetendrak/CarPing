@@ -17,6 +17,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
+import { parseFirestoreRulesEmulatorHost } from './firestoreRulesEmulatorGuard.ts';
 
 let testEnvironment: RulesTestEnvironment | undefined;
 
@@ -81,17 +82,15 @@ async function seedDocument(collectionName: string, documentId: string, data: Re
 }
 
 before(async () => {
-  const emulatorAddress = process.env.FIRESTORE_EMULATOR_HOST;
-  if (!emulatorAddress) throw new Error('FIRESTORE_EMULATOR_HOST must point to the local Firestore emulator.');
-  const emulatorUrl = new URL(`http://${emulatorAddress}`);
+  const emulatorAddress = parseFirestoreRulesEmulatorHost(process.env.FIRESTORE_EMULATOR_HOST);
   const projectId = process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || 'demo-carping-rules';
   if (!projectId.startsWith('demo-')) throw new Error('Rules tests require an isolated demo-* project ID.');
 
   testEnvironment = await initializeTestEnvironment({
     projectId,
     firestore: {
-      host: emulatorUrl.hostname,
-      port: Number(emulatorUrl.port || 8080),
+      host: emulatorAddress.host,
+      port: emulatorAddress.port,
       rules: readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8'),
     },
   });
@@ -356,6 +355,88 @@ test('customer cannot create a payment ledger record even for an existing paid o
     status: 'captured',
     mode: 'test',
     verifiedAt: serverTimestamp(),
+    createdAt: serverTimestamp(),
+  }));
+});
+
+test('browser clients cannot read or create payment webhook replay receipts', async () => {
+  const eventRef = doc(buyerDb(), 'paymentWebhookEvents', 'a'.repeat(64));
+  await assertFails(getDoc(eventRef));
+  await assertFails(setDoc(eventRef, {
+    provider: 'razorpay',
+    eventType: 'payment.captured',
+    orderId: 'order_rules_01',
+  }));
+});
+
+test('anonymous conversation reads and writes fail closed when chat or per-tag messaging is disabled', async () => {
+  const publicTokenHash = 'b'.repeat(64);
+  const globalAlertId = 'alert_chat_flag_disabled';
+  const tagAlertId = 'alert_tag_chat_disabled';
+  const globalConversationId = 'conv_chat_flag_disabled';
+  const tagConversationId = 'conv_tag_chat_disabled';
+  const globalVisitorHash = 'c'.repeat(64);
+  const tagVisitorHash = 'd'.repeat(64);
+  await seedDocument('applicationSettings', 'feature_flags', { flags: { anonymousChat: false } });
+  await seedDocument('qrTags', 'tag_chat_global', { tagId: 'tag_chat_global', publicTokenHash });
+  await seedDocument('qrTags', 'tag_chat_per_tag', { tagId: 'tag_chat_per_tag', publicTokenHash: 'e'.repeat(64) });
+  await seedDocument('publicTagIndex', publicTokenHash, {
+    publicTokenHash, tagId: 'tag_chat_global', allowAnonymousMessages: true,
+  });
+  await seedDocument('publicTagIndex', 'e'.repeat(64), {
+    publicTokenHash: 'e'.repeat(64), tagId: 'tag_chat_per_tag', allowAnonymousMessages: false,
+  });
+  await seedDocument('alerts', globalAlertId, { alertId: globalAlertId, tagId: 'tag_chat_global' });
+  await seedDocument('alerts', tagAlertId, { alertId: tagAlertId, tagId: 'tag_chat_per_tag' });
+  await seedDocument('publicConversations', globalVisitorHash, {
+    visitorTokenHash: globalVisitorHash, conversationId: globalConversationId,
+    alertId: globalAlertId, status: 'waiting_for_owner',
+  });
+  await seedDocument('publicConversations', tagVisitorHash, {
+    visitorTokenHash: tagVisitorHash, conversationId: tagConversationId,
+    alertId: tagAlertId, status: 'waiting_for_owner',
+  });
+  await assertFails(getDoc(doc(buyerDb(), 'publicConversations', globalVisitorHash)));
+  await assertFails(setDoc(doc(buyerDb(), 'publicConversations', globalVisitorHash, 'messages', 'msg_blocked'), {
+    messageId: 'msg_blocked', conversationId: globalConversationId, senderType: 'visitor',
+    message: 'Should be denied', createdAt: serverTimestamp(),
+  }));
+
+  await seedDocument('applicationSettings', 'feature_flags', { flags: { anonymousChat: true } });
+  await assertFails(getDoc(doc(buyerDb(), 'publicConversations', tagVisitorHash)));
+  await assertFails(setDoc(doc(buyerDb(), 'publicConversations', tagVisitorHash, 'messages', 'msg_tag_blocked'), {
+    messageId: 'msg_tag_blocked', conversationId: tagConversationId, senderType: 'visitor',
+    message: 'Per-tag setting should deny this message.', createdAt: serverTimestamp(),
+  }));
+});
+
+test('anonymous conversation fallback remains permitted when global and tag settings allow it', async () => {
+  const publicTokenHash = 'f'.repeat(64);
+  const alertId = 'alert_chat_allowed';
+  const tagId = 'tag_chat_allowed';
+  const visitorHash = 'a'.repeat(64);
+  const conversationId = 'conv_chat_allowed';
+  await seedDocument('applicationSettings', 'feature_flags', { flags: { anonymousChat: true } });
+  await seedDocument('qrTags', tagId, { tagId, publicTokenHash });
+  await seedDocument('publicTagIndex', publicTokenHash, {
+    publicTokenHash, tagId, allowAnonymousMessages: true,
+  });
+  await seedDocument('alerts', alertId, { alertId, tagId });
+
+  const visitorDb = buyerDb();
+  await assertSucceeds(setDoc(doc(visitorDb, 'publicConversations', visitorHash), {
+    visitorTokenHash: visitorHash,
+    conversationId,
+    alertId,
+    status: 'waiting_for_owner',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+  await assertSucceeds(setDoc(doc(visitorDb, 'publicConversations', visitorHash, 'messages', 'msg_allowed'), {
+    messageId: 'msg_allowed',
+    conversationId,
+    senderType: 'visitor',
+    message: 'Allowed while anonymous chat is enabled.',
     createdAt: serverTimestamp(),
   }));
 });
@@ -753,4 +834,31 @@ test('Admin can update metadata on an active physical tag when its consumed PIN 
     vehicleId: 'veh_rules_physical_owner_02',
     updatedAt: serverTimestamp(),
   }));
+});
+
+test('notification status is owner-readable while browser writes and callback records stay server-only', async () => {
+  const notificationId = 'notification_rules_owner_only_01';
+  await seedDocument('notifications', notificationId, {
+    notificationId,
+    ownerId: 'buyer_rules_01',
+    provider: 'meta',
+    executionMode: 'mock',
+    status: 'simulated',
+    providerMessageId: null,
+  });
+  const owner = buyerDb();
+  const other = environment().authenticatedContext('other_notification_owner', {
+    email: 'other@example.com', email_verified: true,
+  }).firestore();
+  const record = doc(owner, 'notifications', notificationId);
+
+  await assertSucceeds(getDoc(record));
+  await assertFails(getDoc(doc(other, 'notifications', notificationId)));
+  await assertFails(setDoc(doc(owner, 'notifications', 'browser_forged_notification'), {
+    notificationId: 'browser_forged_notification', ownerId: 'buyer_rules_01', status: 'delivered',
+  }));
+  await assertFails(updateDoc(record, { status: 'delivered' }));
+  await assertFails(deleteDoc(record));
+  await assertFails(getDoc(doc(owner, 'notificationProviderIds', 'forged_mapping')));
+  await assertFails(setDoc(doc(owner, 'notificationCallbackEvents', 'forged_event'), { status: 'delivered' }));
 });

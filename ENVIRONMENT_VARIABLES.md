@@ -64,4 +64,14 @@ Configure these in **GitHub Repository → Settings → Secrets and variables �
 
 ## 3. Firebase Client Configuration
 
+### Vercel frontend deployments
+
+Vercel builds are identified at build time from `VERCEL=1` and/or `VERCEL_ENV`; Vite embeds only a boolean Vercel-build marker and the environment name. `VERCEL_ENV=preview` classifies Preview, `VERCEL_ENV=production` classifies Production, and Vercel's `development` value is treated as local development. If a Vercel marker is present but `VERCEL_ENV` is missing or unrecognized, the app blocks initialization.
+
+Set `VITE_CARPING_ENV=staging` and `VITE_API_BASE_URL=https://carping-api-staging.onrender.com` in the Vercel **Preview** environment. Preview initialization also requires the imported Firebase client config to use project `carping-staging` and contain non-empty `apiKey`, `authDomain`, `projectId`, and `appId`. Missing or incorrect values block API/Firebase initialization. Storage bucket and messaging sender ID are not required by this app's Auth and Firestore client initialization.
+
+For Vercel **Production**, use `VERCEL_ENV=production` (provided by Vercel) with the existing production API origin and production Firebase client config. Production does not require the staging marker, and this guard does not change its existing selection behavior. Do not put production secrets in frontend variables.
+
+Local development and ordinary tests, with no Vercel build marker, retain their existing behavior and are not classified as Preview.
+
 Public Firebase Web SDK values (Project `gen-lang-client-0377207349`, Firestore database `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b`, Auth domain `gen-lang-client-0377207349.firebaseapp.com`) are stored in `/firebase-applet-config.json`. These are public Firebase client identifiers protected by Firebase Security Rules (`/firestore.rules`) and Firebase Console **Authorized Domains**.

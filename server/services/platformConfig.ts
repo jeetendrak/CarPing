@@ -266,40 +266,62 @@ export function isSuperAdminRole(role: unknown): boolean {
   return role === 'super_admin' || role === 'superadmin';
 }
 
-export async function getFeatureFlags(idToken?: string): Promise<FeatureFlagsConfig> {
+export class FeatureFlagsUnavailableError extends Error {
+  constructor() {
+    super('Platform feature configuration is temporarily unavailable.');
+    this.name = 'FeatureFlagsUnavailableError';
+  }
+}
+
+export async function loadFeatureFlags(
+  readDocument: () => Promise<Record<string, unknown> | null>
+): Promise<FeatureFlagsConfig> {
+  let doc: Record<string, unknown> | null;
+  try {
+    doc = await readDocument();
+  } catch {
+    throw new FeatureFlagsUnavailableError();
+  }
+
+  const merged: FeatureFlagsConfig = { ...DEFAULT_FEATURE_FLAGS };
+  const storedFlags =
+    doc && typeof doc.flags === 'object' && doc.flags
+      ? (doc.flags as Record<string, unknown>)
+      : doc;
+  if (storedFlags) {
+    for (const key of Object.keys(DEFAULT_FEATURE_FLAGS) as FeatureFlagKey[]) {
+      if (typeof storedFlags[key] === 'boolean') {
+        merged[key] = storedFlags[key] as boolean;
+      }
+    }
+  }
+  return merged;
+}
+
+export async function getFeatureFlags(
+  idToken?: string,
+  options: { forceRefresh?: boolean } = {}
+): Promise<FeatureFlagsConfig> {
   const now = Date.now();
-  if (cachedFlags && now - cachedFlagsAt < CONFIG_CACHE_TTL_MS) {
+  if (!options.forceRefresh && cachedFlags && now - cachedFlagsAt < CONFIG_CACHE_TTL_MS) {
     return cachedFlags;
   }
 
   try {
-    const doc = await getDocByPath(
+    const merged = await loadFeatureFlags(() => getDocByPath(
       'applicationSettings/feature_flags',
       getAdminDb() ? undefined : idToken
-    );
-    const merged: FeatureFlagsConfig = { ...DEFAULT_FEATURE_FLAGS };
-    const storedFlags =
-      doc && typeof doc.flags === 'object' && doc.flags
-        ? (doc.flags as Record<string, unknown>)
-        : (doc as Record<string, unknown> | null);
-
-    if (storedFlags) {
-      for (const key of Object.keys(DEFAULT_FEATURE_FLAGS) as FeatureFlagKey[]) {
-        if (typeof storedFlags[key] === 'boolean') {
-          merged[key] = storedFlags[key] as boolean;
-        }
-      }
-    }
+    ));
 
     cachedFlags = merged;
     cachedFlagsAt = now;
     return merged;
   } catch (err) {
-    console.warn(
-      '[CarPing] Failed to load feature_flags from Firestore; using defaults:',
-      err instanceof Error ? err.message : String(err)
-    );
-    return { ...DEFAULT_FEATURE_FLAGS };
+    if (err instanceof FeatureFlagsUnavailableError) {
+      console.warn('[CarPing] Feature flag configuration is unavailable.');
+      throw err;
+    }
+    throw err;
   }
 }
 
@@ -308,7 +330,7 @@ export async function saveFeatureFlags(params: {
   actorUid: string;
   idToken?: string;
 }): Promise<FeatureFlagsConfig> {
-  const current = await getFeatureFlags(params.idToken);
+  const current = await getFeatureFlags(params.idToken, { forceRefresh: true });
   const next: FeatureFlagsConfig = { ...current };
 
   for (const key of Object.keys(DEFAULT_FEATURE_FLAGS) as FeatureFlagKey[]) {
