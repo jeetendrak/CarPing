@@ -33,6 +33,10 @@ export function OrderPage() {
   const [selectedGateway, setSelectedGateway] = useState<PaymentGatewayId | ''>('');
   const [loadingGateways, setLoadingGateways] = useState(true);
   const [interactiveOrder, setInteractiveOrder] = useState<CheckoutOrderResponse | null>(null);
+  const [pendingPayment, setPendingPayment] = useState<{
+    orderId: string;
+    message: string;
+  } | null>(null);
   const [selectedId, setSelectedId] = useState(
     searchParams.get('product') || 'prod_physical_car'
   );
@@ -72,10 +76,8 @@ export function OrderPage() {
         }
         if (Array.isArray(d.paymentGateways) && d.paymentGateways.length > 0) {
           setGateways(d.paymentGateways);
-          const first =
-            d.paymentGateways.find((g) => g.enabled && (g.configured || g.mode === 'sandbox')) ||
-            d.paymentGateways.find((g) => g.enabled);
-          if (first) setSelectedGateway(first.gatewayId);
+          const active = d.paymentGateways.find((g) => g.active);
+          if (active) setSelectedGateway(active.gatewayId);
           setLoadingGateways(false);
           return;
         }
@@ -85,10 +87,8 @@ export function OrderPage() {
     fetchAvailablePaymentGateways()
       .then((res) => {
         setGateways(res.gateways);
-        const first =
-          res.gateways.find((g) => g.enabled && (g.configured || g.mode === 'sandbox')) ||
-          res.gateways.find((g) => g.enabled);
-        if (first) setSelectedGateway((prev) => prev || first.gatewayId);
+        const active = res.gateways.find((g) => g.active);
+        if (active) setSelectedGateway((prev) => prev || active.gatewayId);
       })
       .catch(() => {})
       .finally(() => setLoadingGateways(false));
@@ -438,6 +438,14 @@ export function OrderPage() {
                   <span>{error}</span>
                 </div>
               )}
+              {pendingPayment && (
+                <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <p className="font-bold">{pendingPayment.message}</p>
+                  <p className="mt-1 font-mono text-[11px]">
+                    Pending order: {pendingPayment.orderId}
+                  </p>
+                </div>
+              )}
 
               <button
                 type="submit"
@@ -465,6 +473,10 @@ export function OrderPage() {
           order={interactiveOrder}
           getIdToken={getIdToken}
           onSuccess={handleVerifiedResult}
+          onPendingReconciliation={(orderId, message) => {
+            setPendingPayment({ orderId, message });
+            setInteractiveOrder(null);
+          }}
           onClose={() => setInteractiveOrder(null)}
         />
       )}

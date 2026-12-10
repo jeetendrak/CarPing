@@ -47,6 +47,7 @@ const GATEWAY_ICONS: Record<PaymentGatewayId, React.ReactNode> = {
 export const PaymentGatewaysManager: React.FC = () => {
   const { getIdToken } = useAuth();
   const [gateways, setGateways] = useState<AdminPaymentGatewayConfig[]>([]);
+  const [activeGatewayId, setActiveGatewayId] = useState<PaymentGatewayId | null>(null);
   const [drafts, setDrafts] = useState<Record<string, GatewayDraft>>({});
   const [showSecrets, setShowSecrets] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
@@ -66,12 +67,14 @@ export const PaymentGatewaysManager: React.FC = () => {
       });
       const data = await parseJsonResponse<{
         gateways?: AdminPaymentGatewayConfig[];
+        activeGatewayId?: PaymentGatewayId | null;
         error?: string;
       }>(res);
       if (!res.ok || !data.gateways) {
         throw new Error(data.error || 'Failed to load payment gateway configurations');
       }
       setGateways(data.gateways);
+      setActiveGatewayId(data.activeGatewayId || data.gateways.find((g) => g.active)?.gatewayId || null);
       const initialDrafts: Record<string, GatewayDraft> = {};
       for (const gw of data.gateways) {
         initialDrafts[gw.gatewayId] = {
@@ -123,7 +126,6 @@ export const PaymentGatewaysManager: React.FC = () => {
     if (!d) return null;
     return {
       gatewayId: gwId,
-      enabled: d.enabled,
       mode: d.mode,
       primaryId: d.primaryId.trim(),
       ...(d.clearSecretKey
@@ -188,6 +190,51 @@ export const PaymentGatewaysManager: React.FC = () => {
     }
   };
 
+  const handleActivateGateway = async (gw: AdminPaymentGatewayConfig) => {
+    if (!gw.configured) {
+      setError(`${gw.name} has no valid credentials and cannot be activated.`);
+      return;
+    }
+    const confirmed = window.confirm(
+      `Activate ${gw.name}? New checkout orders will use this gateway. Existing pending orders will keep their original gateway and environment mode.`
+    );
+    if (!confirmed) return;
+    setSavingId(gw.gatewayId);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('Authentication required');
+      const payload = buildUpdatePayload(gw.gatewayId);
+      const res = await apiFetch('/api/admin/payment-gateways', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          activeGatewayId: gw.gatewayId,
+          gateways: payload ? [payload] : [{ gatewayId: gw.gatewayId }],
+        }),
+      });
+      const data = await parseJsonResponse<{
+        gateways?: AdminPaymentGatewayConfig[];
+        activeGatewayId?: PaymentGatewayId | null;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.gateways) {
+        throw new Error(data.error || 'Failed to activate gateway');
+      }
+      setGateways(data.gateways);
+      setActiveGatewayId(data.activeGatewayId || gw.gatewayId);
+      setSuccessMsg(`${gw.name} is now the active payment gateway.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Activation failed');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const handleSaveAll = async () => {
     setSavingAll(true);
     setError('');
@@ -237,7 +284,7 @@ export const PaymentGatewaysManager: React.FC = () => {
     }
   };
 
-  const enabledCount = gateways.filter((g) => drafts[g.gatewayId]?.enabled ?? g.enabled).length;
+  const activeGateway = gateways.find((g) => g.gatewayId === activeGatewayId);
 
   return (
     <div className="space-y-6">
@@ -248,11 +295,11 @@ export const PaymentGatewaysManager: React.FC = () => {
               Payment Gateways Configuration
             </h2>
             <span className="rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-              {enabledCount} / {gateways.length || 4} Enabled
+              {activeGateway ? `Active: ${activeGateway.name}` : 'No active gateway'}
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Configure Merchant IDs, Secret Keys, Sandbox/Live environments, and enable or disable gateways shown at checkout. Secret keys are encrypted/stored server-side and never exposed to browsers.
+            Configure Merchant IDs, Secret Keys, and Sandbox/Live environments. Exactly one configured gateway is active for new checkouts; backups remain switchable without re-entering credentials.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -336,27 +383,21 @@ export const PaymentGatewaysManager: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Enable / Disable Switch */}
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={draft.enabled}
-                      onClick={() =>
-                        updateDraft(gw.gatewayId, { enabled: !draft.enabled })
-                      }
-                      className={`inline-flex shrink-0 items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
-                        draft.enabled
-                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                          : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
-                      }`}
-                    >
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          draft.enabled ? 'bg-white' : 'bg-slate-500'
-                        }`}
-                      />
-                      {draft.enabled ? 'Enabled' : 'Disabled'}
-                    </button>
+                    {activeGatewayId === gw.gatewayId ? (
+                      <span className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">
+                        <span className="h-2 w-2 rounded-full bg-white" />
+                        Active
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleActivateGateway(gw)}
+                        disabled={isSaving || !gw.configured}
+                        className="shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Activate backup
+                      </button>
+                    )}
                   </div>
 
                   {/* Mode Selector */}

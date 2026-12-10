@@ -42,7 +42,7 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
   onSelect,
   loading = false,
 }) => {
-  const enabledGateways = gateways.filter((g) => g.enabled);
+  const activeGateways = gateways.filter((g) => g.active);
 
   if (loading) {
     return (
@@ -52,14 +52,14 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
     );
   }
 
-  if (enabledGateways.length === 0) {
+  if (activeGateways.length === 0) {
     return (
       <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
         <div>
           <p className="font-bold">Online payments are temporarily unavailable</p>
           <p className="mt-0.5 text-amber-800">
-            No payment gateways are currently enabled by the administrator.
+            No valid active payment gateway is currently configured.
           </p>
         </div>
       </div>
@@ -69,14 +69,14 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
   return (
     <div className="space-y-2.5">
       <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-        Select Payment Gateway
+        Active Payment Gateway
       </p>
       <div className="grid gap-2.5 sm:grid-cols-2">
-        {enabledGateways.map((gw) => {
+        {activeGateways.map((gw) => {
           const isSelected = selectedGateway === gw.gatewayId;
           const isReady = gw.configured || gw.mode === 'sandbox';
           return (
-            <label
+            <div
               key={gw.gatewayId}
               className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition ${
                 isSelected
@@ -88,13 +88,6 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
                     : 'border-amber-200 bg-amber-50/40 opacity-85 hover:border-amber-300'
               }`}
             >
-              <input
-                type="radio"
-                name="payment_gateway"
-                checked={isSelected}
-                onChange={() => onSelect(gw.gatewayId)}
-                className="mt-1 accent-slate-900"
-              />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {GATEWAY_ICON_MAP[gw.gatewayId]}
@@ -124,7 +117,7 @@ export const PaymentGatewaySelector: React.FC<PaymentGatewaySelectorProps> = ({
                   </p>
                 )}
               </div>
-            </label>
+            </div>
           );
         })}
       </div>
@@ -136,6 +129,7 @@ interface InteractiveGatewayModalProps {
   order: CheckoutOrderResponse;
   getIdToken: () => Promise<string | null>;
   onSuccess: (result: VerifiedPaymentResult) => void;
+  onPendingReconciliation?: (orderId: string, message: string) => void;
   onClose: () => void;
 }
 
@@ -143,6 +137,7 @@ export const InteractiveGatewayModal: React.FC<InteractiveGatewayModalProps> = (
   order,
   getIdToken,
   onSuccess,
+  onPendingReconciliation,
   onClose,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -181,7 +176,15 @@ export const InteractiveGatewayModal: React.FC<InteractiveGatewayModalProps> = (
         totalAmount: order.totalAmount,
         getIdToken,
       });
-      onSuccess(result);
+      if (result.type === 'pending_reconciliation') {
+        setError(result.result.message);
+        onPendingReconciliation?.(
+          result.result.orderId,
+          result.result.message
+        );
+        return;
+      }
+      onSuccess(result.result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed');
     } finally {
@@ -203,7 +206,11 @@ export const InteractiveGatewayModal: React.FC<InteractiveGatewayModalProps> = (
         totalAmount: order.totalAmount,
         getIdToken,
       });
-      onSuccess(result);
+      if (result.type !== 'paid') {
+        setError(result.result.message);
+        return;
+      }
+      onSuccess(result.result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Easebuzz verification failed');
     } finally {
@@ -313,16 +320,6 @@ export const InteractiveGatewayModal: React.FC<InteractiveGatewayModalProps> = (
                 >
                   {verifying ? 'Verifying...' : 'Verify UTR & Complete'}
                 </button>
-                {order.devTestCheckoutAvailable && (
-                  <button
-                    type="button"
-                    disabled={verifying}
-                    onClick={() => void handleVerifyGoogleUpi(true)}
-                    className="rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                  >
-                    Test UPI Pay
-                  </button>
-                )}
               </div>
             </div>
           </div>
@@ -419,10 +416,8 @@ export const DigitalQrPayModal: React.FC<DigitalQrPayModalProps> = ({
     fetchAvailablePaymentGateways()
       .then((res) => {
         setGateways(res.gateways);
-        const firstReady =
-          res.gateways.find((g) => g.enabled && (g.configured || g.mode === 'sandbox')) ||
-          res.gateways.find((g) => g.enabled);
-        if (firstReady) setSelectedGateway(firstReady.gatewayId);
+        const active = res.gateways.find((g) => g.active);
+        if (active) setSelectedGateway(active.gatewayId);
       })
       .catch(() => {})
       .finally(() => setLoadingGateways(false));

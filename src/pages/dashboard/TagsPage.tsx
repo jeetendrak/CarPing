@@ -210,26 +210,21 @@ export function TagsPage() {
         body: JSON.stringify({}),
       });
 
-      if (isJsonResponse(res)) {
-        const d = await parseJsonResponse<{
-          error?: string;
-          tagId?: string;
-          publicToken?: string;
-          status?: TagStatus;
-          paymentStatus?: 'paid' | 'pending';
-        }>(res);
-        if (!res.ok) throw new Error(d.error || 'Could not generate Digital QR');
-        createdTagId = d.tagId || '';
-        createdPublicToken = d.publicToken || '';
-        createdStatus = d.status || 'temporarily_disabled';
-        createdPaymentStatus = d.paymentStatus || 'pending';
-      } else {
-        const direct = await createDigitalTagDirect(firebaseUser.uid, null);
-        createdTagId = direct.tagId;
-        createdPublicToken = direct.publicToken;
-        createdStatus = direct.status;
-        createdPaymentStatus = direct.paymentStatus;
+      const d = await parseJsonResponse<{
+        error?: string;
+        tagId?: string;
+        publicToken?: string;
+        status?: TagStatus;
+        paymentStatus?: 'paid' | 'pending';
+      }>(res);
+      if (!res.ok) throw new Error(d.error || 'Could not generate Digital QR');
+      if (!d.tagId || !d.publicToken) {
+        throw new Error('The backend did not return the Digital QR details.');
       }
+      createdTagId = d.tagId;
+      createdPublicToken = d.publicToken;
+      createdStatus = d.status || 'temporarily_disabled';
+      createdPaymentStatus = d.paymentStatus || 'pending';
 
       const freshTagObj: QrTag = {
         tagId: createdTagId,
@@ -271,23 +266,15 @@ export function TagsPage() {
       body: JSON.stringify({ tagId: latestTag.tagId, vehicleId: vehicle.vehicleId }),
     });
 
-    if (isJsonResponse(res)) {
-      const d = await parseJsonResponse<{
-        error?: string;
-        status?: TagStatus;
-        paymentStatus?: 'paid' | 'pending';
-      }>(res);
-      if (!res.ok) throw new Error(d.error || 'Failed to attach vehicle');
-      return {
-        status: d.status || 'temporarily_disabled',
-        paymentStatus: d.paymentStatus || 'pending',
-      };
-    }
-
-    const direct = await attachVehicleToTagDirect(firebaseUser.uid, latestTag, vehicle);
+    const d = await parseJsonResponse<{
+      error?: string;
+      status?: TagStatus;
+      paymentStatus?: 'paid' | 'pending';
+    }>(res);
+    if (!res.ok) throw new Error(d.error || 'Failed to attach vehicle');
     return {
-      status: direct.status,
-      paymentStatus: direct.paymentStatus,
+      status: d.status || 'temporarily_disabled',
+      paymentStatus: d.paymentStatus || 'pending',
     };
   };
 
@@ -882,7 +869,9 @@ export function TagsPage() {
 
                   <div className="border-t border-[#E2E8F0] pt-4 space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      {(!tag.vehicleId || (vehiclesLoaded && !linkedVehicle)) && !isRevoked && (
+                      {(isDigital && (!tag.vehicleId || (vehiclesLoaded && !linkedVehicle)) && !isRevoked) ||
+                        (!isDigital && tag.status === 'pending_activation' && Boolean(tag.activatedAt) &&
+                          (!tag.vehicleId || (vehiclesLoaded && !linkedVehicle))) ? (
                         <button
                           type="button"
                           onClick={() => openAttachModal(tag)}
@@ -891,7 +880,7 @@ export function TagsPage() {
                           <Car className="h-3.5 w-3.5" />
                           Attach Vehicle
                         </button>
-                      )}
+                      ) : null}
 
                       {isDigital && !isPaid && !isRevoked && (
                         <button
@@ -1099,9 +1088,11 @@ export function TagsPage() {
                   Attach a Vehicle to Your QR Tag
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  {entitlement.isTagPaid(attachTargetTag)
-                    ? 'Payment confirmed — attaching a vehicle will activate this QR immediately.'
-                    : 'Payment is still pending — you can link a vehicle now, and scanning will activate once ₹149 payment is completed.'}
+                  {attachTargetTag.tagType !== 'digital'
+                    ? 'Sticker PIN already verified — attaching a replacement vehicle will reactivate this tag.'
+                    : entitlement.isTagPaid(attachTargetTag)
+                      ? 'Payment confirmed — attaching a vehicle will activate this QR immediately.'
+                      : 'Payment is still pending — you can link a vehicle now, and scanning will activate once ₹149 payment is completed.'}
                 </p>
               </div>
               <button
@@ -1340,7 +1331,10 @@ export function TagsPage() {
         const modalIsDigital = activeSelectedTag.tagType === 'digital';
         const modalIsPaid = !modalIsDigital || entitlement.isTagPaid(activeSelectedTag);
         const modalNeedsVehicle =
-          !activeSelectedTag.vehicleId || (vehiclesLoaded && !modalVehicle);
+          (modalIsDigital && (!activeSelectedTag.vehicleId || (vehiclesLoaded && !modalVehicle))) ||
+          (!modalIsDigital && activeSelectedTag.status === 'pending_activation' &&
+            Boolean(activeSelectedTag.activatedAt) &&
+            (!activeSelectedTag.vehicleId || (vehiclesLoaded && !modalVehicle)));
 
         return (
           <div
@@ -1437,11 +1431,15 @@ export function TagsPage() {
                           <strong>Inactive QR:</strong>{' '}
                           {modalIsDigital && !modalIsPaid
                             ? 'Payment is pending. Complete ₹149 payment to activate this tag for visitor scanning.'
-                            : modalNeedsVehicle
-                              ? 'Attach a vehicle to activate this sticker.'
-                              : activeSelectedTag.status === 'revoked'
-                                ? 'This sticker is currently revoked.'
-                                : 'This sticker is currently paused and will not accept alerts until resumed.'}
+                            : modalNeedsVehicle && !modalIsDigital
+                              ? 'Your sticker PIN was previously verified. Attach a replacement vehicle to reactivate this tag.'
+                              : modalNeedsVehicle
+                                ? 'Attach a vehicle to activate this QR.'
+                              : !modalIsDigital && activeSelectedTag.status === 'pending_activation'
+                                ? 'Use Activate Physical PIN to enter the sticker PIN and assign your vehicle.'
+                                : activeSelectedTag.status === 'revoked'
+                                  ? 'This sticker is currently revoked.'
+                                  : 'This sticker is currently paused and will not accept alerts until resumed.'}
                         </div>
                         <div className="flex flex-wrap gap-2">
                           {modalIsDigital && !modalIsPaid && (

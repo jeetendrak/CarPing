@@ -319,6 +319,7 @@ export interface PublicPaymentGatewayInfo {
   enabled: boolean;
   mode: PaymentGatewayMode;
   configured: boolean;
+  active: boolean;
   supportsSdk: boolean;
   publicConfig: {
     keyId?: string;
@@ -333,6 +334,7 @@ export interface AdminPaymentGatewayConfig {
   name: string;
   tagline: string;
   enabled: boolean;
+  active: boolean;
   mode: PaymentGatewayMode;
   configured: boolean;
   idLabel: string;

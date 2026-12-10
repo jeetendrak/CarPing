@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -54,6 +54,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isAdmin, setIsAdmin] = useState(false);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  // Prevent the auth-state listener from creating a default profile
+  // while the registration flow creates the intended owner profile.
+  const isRegisteringRef = useRef(false);
 
   const loadUserRecords = async (fbUser: FirebaseUser) => {
     try {
@@ -206,6 +210,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
+
+      // The registration function owns profile creation for this event.
+      // Return without marking loading complete or starting a competing load.
+      if (fbUser && isRegisteringRef.current) {
+        return;
+      }
+
       if (fbUser) {
         await loadUserRecords(fbUser);
       } else {
@@ -214,8 +225,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setIsAdmin(false);
         setIsSuperAdmin(false);
       }
+
       setLoading(false);
     });
+
     return () => unsub();
   }, []);
 
@@ -239,38 +252,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string;
     preferredLanguage: LanguageCode;
   }) => {
-    const cred = await createUserWithEmailAndPassword(auth, params.email, params.password);
-    await updateProfile(cred.user, { displayName: params.fullName });
-    await setDoc(doc(db, 'users', cred.user.uid), {
-      userId: cred.user.uid,
-      fullName: params.fullName,
-      preferredLanguage: params.preferredLanguage,
-      role: 'owner',
-      accountStatus: 'active',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await setDoc(doc(db, 'privateProfiles', cred.user.uid), {
-      userId: cred.user.uid,
-      email: params.email,
-      phone: params.phone,
-      alternatePhone: '',
-      whatsappNumber: params.phone,
-      preferences: {
-        inAppAlerts: true,
-        emailAlerts: true,
-        smsAlerts: false,
-        whatsappAlerts: false,
-      },
-      privacySettings: {
-        allowAnonymousMessages: true,
-        allowMaskedCalls: false,
-        enableEmergencyNotifications: true,
-      },
-      updatedAt: serverTimestamp(),
-    });
-    await sendEmailVerification(cred.user);
-    await loadUserRecords(cred.user);
+    isRegisteringRef.current = true;
+    setLoading(true);
+
+    let createdUser: FirebaseUser | null = null;
+
+    try {
+      const cred = await createUserWithEmailAndPassword(
+        auth,
+        params.email,
+        params.password
+      );
+
+      createdUser = cred.user;
+
+      await updateProfile(cred.user, {
+        displayName: params.fullName,
+      });
+
+      // Create the intended owner profile before session initialization.
+      await setDoc(doc(db, 'users', cred.user.uid), {
+        userId: cred.user.uid,
+        fullName: params.fullName,
+        preferredLanguage: params.preferredLanguage,
+        role: 'owner',
+        accountStatus: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // Create the private profile.
+      await setDoc(doc(db, 'privateProfiles', cred.user.uid), {
+        userId: cred.user.uid,
+        email: params.email,
+        phone: params.phone,
+        alternatePhone: '',
+        whatsappNumber: params.phone,
+        preferences: {
+          inAppAlerts: true,
+          emailAlerts: true,
+          smsAlerts: false,
+          whatsappAlerts: false,
+        },
+        privacySettings: {
+          allowAnonymousMessages: true,
+          allowMaskedCalls: false,
+          enableEmergencyNotifications: true,
+        },
+        updatedAt: serverTimestamp(),
+      });
+
+      // Load the completed records into AuthContext.
+      await loadUserRecords(cred.user);
+
+      // Send verification email through the configured Auth service.
+      await sendEmailVerification(cred.user);
+    } catch (error) {
+      // If account creation succeeded but a later step failed,
+      // initialize the session so the signed-in user is not left
+      // with an uninitialized AuthContext.
+      if (createdUser) {
+        await loadUserRecords(createdUser);
+      }
+
+      throw error;
+    } finally {
+      isRegisteringRef.current = false;
+      setLoading(false);
+    }
   };
 
   const resendVerification = async () => {
