@@ -215,9 +215,9 @@ export function DashboardLayout({
               const Icon = item.icon;
               const active = isNavItemActive(item.to);
               return (
-                <Link
+                <a
                   key={item.to}
-                  to={item.to}
+                  href={item.to}
                   onClick={closeDrawer}
                   className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                     active
@@ -227,7 +227,7 @@ export function DashboardLayout({
                 >
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
-                </Link>
+                </a>
               );
             })}
           </div>
@@ -244,9 +244,9 @@ export function DashboardLayout({
               const Icon = item.icon;
               const active = isNavItemActive(item.to);
               return (
-                <Link
+                <a
                   key={item.to}
-                  to={item.to}
+                  href={item.to}
                   onClick={closeDrawer}
                   className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                     active
@@ -256,7 +256,7 @@ export function DashboardLayout({
                 >
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
-                </Link>
+                </a>
               );
             })}
           </div>
