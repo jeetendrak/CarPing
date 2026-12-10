@@ -12,6 +12,12 @@ import { useAuth } from './AuthContext.tsx';
 import { useFeatureFlags } from './FeatureFlagsContext.tsx';
 import { db, handleFirestoreError, OperationType } from '../services/firebase.ts';
 import { toEpochMillis } from '../services/tagFallback.ts';
+import {
+  loadNotificationReadIds,
+  saveNotificationReadIds,
+  loadMessageDeltaCursor,
+  saveMessageDeltaCursor,
+} from '../services/notificationPersistence.ts';
 import { apiFetch, isJsonResponse, parseJsonResponse } from '../services/apiClient.ts';
 import {
   fetchOwnerConversationSnapshot,
@@ -151,6 +157,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const knownAlertIdsRef = useRef<Set<string>>(new Set());
   const alertsInitializedRef = useRef<Set<string>>(new Set());
   const messageDeltaCursorRef = useRef<string | undefined>(undefined);
+  const readNotificationIdsRef = useRef<Set<string>>(new Set());
+  const messageDeltaHydratingRef = useRef(true);
   const popupTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const dismissPopup = useCallback((id: string) => {
@@ -190,6 +198,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       const id =
         input.id ||
         `notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      if (readNotificationIdsRef.current.has(id)) return;
+
       const item: LiveNotificationItem = {
         id,
         kind: input.kind,
@@ -243,7 +253,13 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   useEffect(() => {
     knownAlertIdsRef.current.clear();
     alertsInitializedRef.current.clear();
-    messageDeltaCursorRef.current = undefined;
+    readNotificationIdsRef.current = firebaseUser?.uid
+      ? loadNotificationReadIds(firebaseUser.uid)
+      : new Set<string>();
+    messageDeltaCursorRef.current = firebaseUser?.uid
+      ? loadMessageDeltaCursor(firebaseUser.uid)
+      : undefined;
+    messageDeltaHydratingRef.current = !messageDeltaCursorRef.current;
     setNotifications([]);
     setActivePopups([]);
     setOrgIds([]);
@@ -269,7 +285,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         const unreadInitial: LiveNotificationItem[] = [];
         for (const a of docs) {
           knownAlertIdsRef.current.add(a.alertId);
-          if (a.status === 'new') {
+          if (a.status === 'new' && !readNotificationIdsRef.current.has(`alert_${a.alertId}`)) {
             unreadInitial.push({
               id: `alert_${a.alertId}`,
               kind: a.urgency === 'emergency' ? 'emergency' : 'alert',
@@ -403,7 +419,9 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         setConversations(snapshot.conversations);
         setConversationsError('');
 
-        if (!snapshot.messageDelta.reset) {
+        if (snapshot.messageDelta.reset) messageDeltaHydratingRef.current = true;
+        const suppressHistoricalDelta = messageDeltaHydratingRef.current;
+        if (!suppressHistoricalDelta && !snapshot.messageDelta.reset) {
           snapshot.messageDelta.messages.forEach((message) => {
             if (!inAppAlertsEnabledRef.current) return;
 
@@ -435,6 +453,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
           });
         }
         messageDeltaCursorRef.current = snapshot.messageDelta.cursor;
+        saveMessageDeltaCursor(firebaseUser.uid, snapshot.messageDelta.cursor);
+        if (!snapshot.messageDelta.hasMore) messageDeltaHydratingRef.current = false;
         continuePaging = snapshot.messageDelta.hasMore && immediateDrainPages < 3;
       } catch (error) {
         if (active && !(error instanceof Error && error.name === 'AbortError')) {
@@ -519,20 +539,43 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }
   }, []);
 
+  const persistReadIds = useCallback((ids: Set<string>) => {
+    readNotificationIdsRef.current = ids;
+    if (firebaseUser?.uid) saveNotificationReadIds(firebaseUser.uid, ids);
+  }, [firebaseUser?.uid]);
+
   const markAsRead = useCallback((id: string) => {
+    const next = new Set(readNotificationIdsRef.current);
+    next.add(id);
+    persistReadIds(next);
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-  }, []);
+    setActivePopups((prev) => prev.filter((item) => item.id !== id));
+    const timer = popupTimersRef.current.get(id);
+    if (timer) clearTimeout(timer);
+    popupTimersRef.current.delete(id);
+  }, [persistReadIds]);
 
   const markConversationRead = useCallback((conversationId: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.conversationId === conversationId ? { ...n, read: true } : n))
-    );
+    setNotifications((prev) => {
+      const next = new Set(readNotificationIdsRef.current);
+      prev.forEach((item) => { if (item.conversationId === conversationId) next.add(item.id); });
+      persistReadIds(next);
+      return prev.map((n) => (n.conversationId === conversationId ? { ...n, read: true } : n));
+    });
     setActivePopups((prev) => prev.filter((p) => p.conversationId !== conversationId));
-  }, []);
+  }, [persistReadIds]);
 
   const markAllAsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-  }, []);
+    setNotifications((prev) => {
+      const next = new Set(readNotificationIdsRef.current);
+      prev.forEach((item) => next.add(item.id));
+      persistReadIds(next);
+      return prev.map((n) => ({ ...n, read: true }));
+    });
+    setActivePopups([]);
+    popupTimersRef.current.forEach((timer) => clearTimeout(timer));
+    popupTimersRef.current.clear();
+  }, [persistReadIds]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
