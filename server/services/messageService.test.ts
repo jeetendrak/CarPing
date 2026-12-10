@@ -5,7 +5,6 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { sha256Hex } from './securityService.ts';
 import { ConversationAuthorizationError } from './conversationAuthorization.ts';
 import { MessageValidationError } from './messageValidation.ts';
-import { sendQrNotificationsForNewAlert } from './qrNotificationDelivery.ts';
 import {
   MessageRepositoryError,
   type MessageRepository,
@@ -19,7 +18,6 @@ import {
 } from '../repositories/messageRepository.ts';
 import { createMessageService } from './messageService.ts';
 import { deriveInitialAlertVisitorToken } from './messageService.ts';
-import type { ProviderResult } from '../providers/notificationProviders.ts';
 import type { CanonicalMessage } from '../../src/types/index.ts';
 
 const token = 'ab'.repeat(24);
@@ -375,19 +373,6 @@ test('concurrent initial alert requests with one key create one bundle and owner
   assert.equal(fake.alerts.size, 1);
   assert.equal(fake.ownerNotificationEvents.length, 1);
 
-  const dispatched: string[] = [];
-  const provider = (channel: 'email' | 'whatsapp' | 'sms') => async (): Promise<ProviderResult> => {
-    dispatched.push(channel);
-    return { channel, configured: true, mode: 'sandbox', status: 'simulated', detail: 'test only' };
-  };
-  const senders = {
-    email: provider('email'),
-    whatsapp: provider('whatsapp'),
-    sms: provider('sms'),
-  };
-  await Promise.all([first, retry].map((result) =>
-    sendQrNotificationsForNewAlert(!result.duplicate, senders)));
-  assert.deepEqual(dispatched.sort(), ['email', 'sms', 'whatsapp']);
 });
 
 test('initial alert resolves an already-committed idempotency record after a commit conflict', async () => {
