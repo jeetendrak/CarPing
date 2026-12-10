@@ -556,26 +556,26 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   }, [persistReadIds]);
 
   const markConversationRead = useCallback((conversationId: string) => {
-    setNotifications((prev) => {
-      const next = new Set(readNotificationIdsRef.current);
-      prev.forEach((item) => { if (item.conversationId === conversationId) next.add(item.id); });
-      persistReadIds(next);
-      return prev.map((n) => (n.conversationId === conversationId ? { ...n, read: true } : n));
+    const next = new Set(readNotificationIdsRef.current);
+    notifications.forEach((item) => {
+      if (item.conversationId === conversationId) next.add(item.id);
     });
+    persistReadIds(next);
+    setNotifications((prev) =>
+      prev.map((n) => (n.conversationId === conversationId ? { ...n, read: true } : n))
+    );
     setActivePopups((prev) => prev.filter((p) => p.conversationId !== conversationId));
-  }, [persistReadIds]);
+  }, [notifications, persistReadIds]);
 
   const markAllAsRead = useCallback(() => {
-    setNotifications((prev) => {
-      const next = new Set(readNotificationIdsRef.current);
-      prev.forEach((item) => next.add(item.id));
-      persistReadIds(next);
-      return prev.map((n) => ({ ...n, read: true }));
-    });
+    const next = new Set(readNotificationIdsRef.current);
+    notifications.forEach((item) => next.add(item.id));
+    persistReadIds(next);
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
     setActivePopups([]);
     popupTimersRef.current.forEach((timer) => clearTimeout(timer));
     popupTimersRef.current.clear();
-  }, [persistReadIds]);
+  }, [notifications, persistReadIds]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
