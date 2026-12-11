@@ -1425,6 +1425,21 @@ async function activatePhysicalTag(uid: string, tagId: string, vehicleId: string
   });
 }
 
+test('HTTP physical sticker activation rejects incomplete PINs before counting an attempt', async () => {
+  const fixture = await createPhysicalActivationFixture();
+  const response = await activatePhysicalTag(
+    fixture.ownerUid,
+    fixture.tagId,
+    fixture.vehicleId,
+    fixture.pin.slice(0, 8)
+  );
+  assert.equal(response.status, 400, await response.text());
+  const credential = (await db.doc(`tagActivationCredentials/${fixture.tagId}`).get()).data();
+  assert.equal(credential?.status, 'pending');
+  assert.equal(credential?.failedAttempts, 0);
+  assert.equal((await db.doc(`qrTags/${fixture.tagId}`).get()).data()?.status, 'pending_activation');
+});
+
 test('HTTP physical sticker activation atomically consumes a PIN and assigns its owner', async () => {
   const fixture = await createPhysicalActivationFixture({ legacyPinHash: true });
   assert.equal((await db.doc(`tagActivationCredentials/${fixture.tagId}`).get()).data()?.pinHashVersion, undefined);
