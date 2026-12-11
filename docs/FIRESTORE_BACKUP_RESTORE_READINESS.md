@@ -6,14 +6,16 @@ This runbook covers Firestore data protection for CarPing. It is an operational 
 
 **Never test a restore against the live production database.** Restore into a separate, isolated project/database first, validate the restored data and application behavior, and obtain explicit approval before any production recovery action.
 
-## Database targets recorded in this repository
+## Database targets and observed cloud settings
 
-| Environment | Firebase project | Firestore database | Region |
-|---|---|---|---|
-| Production | `gen-lang-client-0377207349` | `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b` | `asia-south1` |
-| Staging | `carping-staging` | `(default)` | Not recorded in the checked-in staging config |
+| Environment | Firebase project | Firestore database | Region | PITR | Scheduled backups |
+|---|---|---|---|---|---|
+| Production | `gen-lang-client-0377207349` | `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b` | `asia-south1` | Not verified | Not verified |
+| Staging | `carping-staging` | `(default)` | `asia-south1` (Mumbai) | Disabled | Disabled |
 
-These values come from `README.md`, `firebase-applet-config.json`, `firebase-applet-config.staging.json`, and `server/configuration/firebaseConfig.ts`. Confirm the actual database location in Google Cloud Console before scheduling backups or creating a destination.
+Staging values and settings above were confirmed from the Google Cloud Console screenshots supplied during the release-readiness review on 2026-12-11. The staging Disaster recovery page reported that billing must be enabled to use disaster recovery features; its Edit control was unavailable, both PITR and scheduled backups were disabled, and the backups table showed no rows. The project intentionally keeps these features disabled to avoid enabling billing. This is an accepted staging cost-control decision, not a task to enable billing.
+
+Production backup/recovery settings have not yet been inspected. Do not infer production status from staging.
 
 ## Repository readiness findings
 
@@ -21,25 +23,25 @@ These values come from `README.md`, `firebase-applet-config.json`, `firebase-app
 - Composite indexes are version-controlled in `firestore.indexes.json`.
 - Local Auth and Firestore emulators are configured in `firebase.emulator.json`, bound to loopback ports.
 - GitHub CI runs Firestore security-rule tests and Firestore emulator HTTP integration tests.
-- The repository does not contain a `firebase.json` deployment manifest.
-- No scheduled Firestore export workflow, backup script, restore script, backup retention policy, or backup verification record was found in the staging branch during this review.
-- The repository does not establish whether Google Cloud Firestore automated backups or point-in-time recovery (PITR) are enabled for either database.
-- The repository does not establish whether a protected Cloud Storage backup bucket, retention lock, lifecycle policy, or cross-project backup destination exists.
+- Separate staging and production Firestore deployment manifests are checked in.
+- The repository does not contain a scheduled Firestore export workflow, backup script, restore script, backup retention policy, or backup verification record.
+- No repository evidence establishes whether a protected Cloud Storage backup bucket, retention lock, lifecycle policy, or cross-project backup destination exists.
 
-**Conclusion:** application rules and emulator validation are versioned, but production backup coverage and recoverability are not proven by repository configuration. Treat backup readiness as **not yet verified** until the cloud-side checks below are completed.
+**Conclusion:** application rules and emulator validation are versioned. Staging-native PITR and scheduled backups are intentionally disabled because they require billing. Production backup coverage and recoverability remain unverified. Do not describe automated backups as available for either environment without separate evidence.
 
-## Required cloud-side setup (manual, administrator-controlled)
+## Required cloud-side review (manual, administrator-controlled)
 
-1. In Google Cloud Console, select the production project `gen-lang-client-0377207349` and verify the named Firestore database and its location.
-2. Review Firestore backup and point-in-time recovery settings for that exact database. Choose retention and recovery-point objectives appropriate to the business; record the approved values and the administrator who enabled them.
-3. Create or designate a dedicated Cloud Storage bucket for exports. Prefer a separate, access-restricted backup project or equivalent administrative boundary. Enable appropriate encryption, least-privilege IAM, audit logging, lifecycle/retention controls, and deletion protection/retention lock where operationally appropriate.
-4. Ensure the identity used for scheduled exports has only the permissions required to export to the designated bucket. Do not put service-account JSON, private keys, or credentials in this repository, GitHub variables, or frontend environment variables.
-5. Configure a scheduled export using a controlled Cloud Scheduler/Cloud Run or equivalent Google Cloud mechanism. Store the schedule, destination, retention policy, last successful export time, and alert destination in the operations record. Do not run scheduled exports from a developer workstation.
-6. Establish monitoring for failed or missed exports and storage/retention policy drift. A successful job status alone is not proof that the backup can be restored.
+1. Keep staging PITR and scheduled backups disabled unless the project owner explicitly changes the cost decision.
+2. In Google Cloud Console, select the production project `gen-lang-client-0377207349` and verify the named Firestore database, location, billing status, PITR and scheduled-backup settings.
+3. If production recovery features require billing, present the cost implications and obtain explicit approval before enabling billing or changing settings. Do not enable billing on the user's behalf.
+4. If an approved export-based backup approach is chosen, create or designate a dedicated Cloud Storage bucket. Prefer a separate, access-restricted backup project or equivalent administrative boundary. Configure appropriate encryption, least-privilege IAM, audit logging and lifecycle/retention controls.
+5. Ensure the identity used for exports has only the permissions required to export to the designated bucket. Do not put service-account JSON, private keys, or credentials in this repository, GitHub variables, or frontend environment variables.
+6. Configure scheduled exports only after the destination, permissions, schedule, retention and cost have been approved. Record the schedule, destination, last successful export time and alert destination.
+7. Establish monitoring for failed or missed exports and storage/retention policy drift. A successful job status alone is not proof that the backup can be restored.
 
 ## Export procedure (operator-run; not executed by this change)
 
-After the destination bucket and IAM have been approved, an authorized operator can use the Google Cloud CLI. Substitute verified values; do not copy placeholders literally.
+Only after the destination bucket and IAM have been approved, an authorized operator can use the Google Cloud CLI. Substitute verified values; do not copy placeholders literally.
 
 ```powershell
 $ProjectId = "gen-lang-client-0377207349"
@@ -68,20 +70,14 @@ Do not use a production import as a substitute for a controlled recovery plan. I
 ## Recovery controls and evidence to maintain
 
 - Named database, project, location, RPO and RTO.
-- Backup schedule, retention period, bucket URI, bucket region, encryption and IAM owners.
-- Latest successful export timestamp and operation ID.
+- Backup schedule, retention period, bucket URI, bucket region, encryption and IAM owners, if an export-based approach is approved.
+- Latest successful export timestamp and operation ID, if scheduled exports are configured.
 - Alerting owner and missed-backup escalation path.
 - Last successful isolated restore-drill date, duration, validation evidence and action items.
 - Approval record for any production recovery, including chosen recovery point and impact assessment.
 
 ## Release gate
 
-Do not mark Firestore disaster recovery as production-ready until:
+Do not mark Firestore disaster recovery as production-ready until the production cloud-side recovery strategy is explicitly reviewed and approved, any approved backups/exports are running and monitored, and a restore drill into an isolated environment has completed successfully. Record recovery objectives, owners and evidence.
 
-- Cloud-side automated backups and/or PITR are verified enabled as approved.
-- Scheduled exports to a protected destination are running and monitored.
-- A restore drill into an isolated environment has completed successfully.
-- Recovery objectives, owners and evidence are recorded.
-- The production recovery procedure has a documented approval gate.
-
-**No backup or restore was performed as part of this repository change.**
+**No backup or restore was performed as part of this repository change. No billing or recovery setting was changed.**
