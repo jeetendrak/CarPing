@@ -1725,6 +1725,36 @@ test('HTTP Razorpay webhook atomically fulfils a physical sticker with a private
   assert.equal(inventory.docs[0].data().fulfilmentStatus, 'packaged');
   assert.equal(inventory.docs[0].data().assignmentStatus, 'assigned');
 });
+test('concurrent duplicate physical Razorpay webhooks create one tag, one PIN credential, and one inventory record', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = 'ord_emulator_physical_duplicate_' + suffix;
+  const providerOrderId = 'order_emulator_physical_duplicate_' + suffix;
+  const providerPaymentId = 'pay_emulator_physical_duplicate_' + suffix;
+  await db.doc('orders/' + orderId).set({
+    orderId, userId: 'emulator-customer',
+    items: [{ productId: 'prod_physical_qr', tagType: 'physical_car', tagCount: 1, quantity: 1 }],
+    totalAmount: 149, currency: 'INR', paymentStatus: 'pending', fulfilmentStatus: 'pending',
+    paymentGatewayId: 'razorpay', selectedGateway: 'razorpay', paymentGatewayMode: 'sandbox',
+    credentialVersionId: CREDENTIAL_VERSION_ID, providerOrderId,
+    shippingDetails: { fullName: 'Emulator Customer', addressLine: 'Test Address', pincode: '411001' },
+  });
+  const payload = razorpayCapturedPayload(orderId, providerOrderId, providerPaymentId);
+  const responses = await Promise.all([postRazorpayWebhook(payload), postRazorpayWebhook(payload)]);
+  const bodies = await Promise.all(responses.map(async (response) => ({ status: response.status, body: await response.json() as { alreadyProcessed?: boolean } })));
+  assert.deepEqual(bodies.map((item) => item.status), [200, 200]);
+  assert.equal(bodies.some((item) => item.body.alreadyProcessed), true);
+  const tags = await db.collection('qrTags').where('orderId', '==', orderId).get();
+  assert.equal(tags.size, 1);
+  const tag = tags.docs[0].data();
+  const credentials = await db.collection('tagActivationCredentials').where('tagId', '==', tag.tagId).get();
+  const inventory = await db.collection('tagInventory').where('tagId', '==', tag.tagId).get();
+  assert.equal(credentials.size, 1);
+  assert.equal(inventory.size, 1);
+  assert.equal(credentials.docs[0].data().status, 'pending');
+  assert.equal(inventory.docs[0].data().fulfilmentStatus, 'packaged');
+  const claim = await db.doc('paymentFulfilmentClaims/rp_' + providerPaymentId).get();
+  assert.equal(claim.exists, true);
+});
 test('mock notification dispatch is durable, idempotent, private, and never sends provider traffic', async () => {
   const keys = ['CARPING_NOTIFICATION_MODE', 'META_WHATSAPP_PHONE_NUMBER_ID', 'META_WHATSAPP_API_VERSION', 'META_WHATSAPP_ACCESS_TOKEN', 'META_WHATSAPP_ALERT_TEMPLATE', 'META_WHATSAPP_LANGUAGE'];
   const prior = new Map(keys.map((key) => [key, process.env[key]]));
