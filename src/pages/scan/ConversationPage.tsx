@@ -1,24 +1,12 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  serverTimestamp,
-  writeBatch,
-} from 'firebase/firestore';
 import { Send, ShieldCheck, RefreshCw, Copy, Volume2, VolumeX, BellRing } from 'lucide-react';
-import { db } from '../../services/firebase.ts';
 import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
 import { playNotificationSound } from '../../services/notificationSound.ts';
 import {
-  generateIdBrowser,
   isJsonResponse,
-  sha256HexBrowser,
   toEpochMillis,
 } from '../../services/tagFallback.ts';
 import { apiFetch, parseJsonResponse } from '../../services/apiClient.ts';
@@ -198,31 +186,17 @@ export function ConversationPage() {
     if (!secureToken) return;
     try {
       const res = await apiFetch(`/api/conversation/${encodeURIComponent(secureToken)}`);
-      if (isJsonResponse(res)) {
-        const data = await parseJsonResponse<{
-          conversation?: ConversationInfo;
-          messages?: ChatMessage[];
-          error?: string;
-        }>(res);
-        if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
-        setConversation(data.conversation || null);
-        handleIncomingMessages(data.messages || []);
-        setError('');
-        return;
+      if (!isJsonResponse(res)) {
+        throw new Error('Messaging service unavailable. Please try again shortly.');
       }
-
-      // Static host fallback via Cloud Firestore
-      const visitorTokenHash = await sha256HexBrowser(secureToken);
-      const convSnap = await getDoc(doc(db, 'publicConversations', visitorTokenHash));
-      if (!convSnap.exists()) {
-        throw new Error('Conversation not found or expired.');
-      }
-      const msgSnap = await getDocs(
-        collection(db, 'publicConversations', visitorTokenHash, 'messages')
-      );
-      const list = msgSnap.docs.map((d) => d.data() as ChatMessage);
-      setConversation(convSnap.data() as ConversationInfo);
-      handleIncomingMessages(list);
+      const data = await parseJsonResponse<{
+        conversation?: ConversationInfo;
+        messages?: ChatMessage[];
+        error?: string;
+      }>(res);
+      if (!res.ok) throw new Error(data.error || 'Unable to load conversation');
+      setConversation(data.conversation || null);
+      handleIncomingMessages(data.messages || []);
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Load failed');
@@ -237,59 +211,29 @@ export function ConversationPage() {
     void loadConversation();
   }, [loadConversation]);
 
-  // Real-time Firestore listener on public conversation & messages for instant owner reply popup + sound
+  // Poll the canonical conversation API for visitor history and owner replies.
   useEffect(() => {
     if (!secureToken) return;
-    let active = true;
-    let unsubConv: (() => void) | undefined;
-    let unsubMsgs: (() => void) | undefined;
-
-    void sha256HexBrowser(secureToken).then((visitorTokenHash) => {
-      if (!active) return;
-      unsubConv = onSnapshot(
-        doc(db, 'publicConversations', visitorTokenHash),
-        (snap) => {
-          if (snap.exists()) {
-            setConversation(snap.data() as ConversationInfo);
-            setLoading(false);
-          }
-        },
-        () => {
-          // Non-fatal fallback handled by loadConversation polling
-        }
-      );
-      unsubMsgs = onSnapshot(
-        collection(db, 'publicConversations', visitorTokenHash, 'messages'),
-        (snap) => {
-          const list = snap.docs.map((d) => d.data() as ChatMessage);
-          handleIncomingMessages(list);
-        },
-        () => {
-          // Non-fatal fallback handled by loadConversation polling
-        }
-      );
-    });
-
-    const fallbackTimer = setInterval(() => {
+    const fallbackTimer = window.setInterval(() => {
       void loadConversation();
     }, 5000);
 
     return () => {
-      active = false;
-      if (unsubConv) unsubConv();
-      if (unsubMsgs) unsubMsgs();
-      clearInterval(fallbackTimer);
+      window.clearInterval(fallbackTimer);
     };
-  }, [secureToken, handleIncomingMessages, loadConversation]);
+  }, [secureToken, loadConversation]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!secureToken || !draft.trim()) return;
+
     if (soundEnabled) {
       void unlockAudio();
     }
+
     setSending(true);
     setError('');
+
     try {
       const text = draft.trim().slice(0, 1000);
       const idempotencyScope = `visitor-message:${secureToken}`;
@@ -297,47 +241,26 @@ export function ConversationPage() {
         idempotencyScope,
         { message: text },
       );
+
       const res = await apiFetch(
         `/api/conversation/${encodeURIComponent(secureToken)}/messages`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: text, idempotencyKey }),
-        }
+        },
       );
-      if (isJsonResponse(res)) {
-        const data = await parseJsonResponse<{ error?: string }>(res);
-        if (!res.ok) throw new Error(data.error || 'Failed to send');
-        await clearStoredMessageIdempotencyKey(idempotencyScope);
-        setDraft('');
-        await loadConversation();
-        return;
+
+      if (!isJsonResponse(res)) {
+        throw new Error('Messaging service unavailable. Your message was not sent.');
       }
 
-      const visitorTokenHash = await sha256HexBrowser(secureToken);
-      const convSnap = await getDoc(doc(db, 'publicConversations', visitorTokenHash));
-      if (!convSnap.exists()) throw new Error('Conversation not found.');
-      const conv = convSnap.data() as ConversationInfo;
-      if (['resolved', 'closed', 'expired', 'suspended'].includes(String(conv.status))) {
-        throw new Error(`This conversation is ${conv.status} and cannot accept new messages.`);
+      const data = await parseJsonResponse<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to send message.');
       }
-      const messageId = generateIdBrowser('msg');
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'publicConversations', visitorTokenHash, 'messages', messageId), {
-        messageId,
-        conversationId: conv.conversationId,
-        senderType: 'visitor',
-        message: text,
-        deliveryStatus: 'sent',
-        createdAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'publicConversations', visitorTokenHash), {
-        status: 'waiting_for_owner',
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
+
       await clearStoredMessageIdempotencyKey(idempotencyScope);
-
       setDraft('');
       await loadConversation();
     } catch (err) {
