@@ -357,22 +357,50 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     [pushNotification]
   );
 
-  // 1. Subscribe to Owner Alerts & Organization Memberships
+  // 1. Load owner alerts through the authenticated API; keep organization membership
+  // on its existing listener because organization-scoped alerts are a separate workflow.
   useEffect(() => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
+    let active = true;
+    let inFlight = false;
 
-    const unsubOwnerAlerts = onSnapshot(
-      query(collection(db, 'alerts'), where('ownerId', '==', uid)),
-      (snap) => {
-        processAlertSnapshot(
-          `owner:${uid}`,
-          snap.docs.map((d) => d.data() as AlertRecord)
-        );
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'alerts')
-    );
+    const refreshOwnerAlerts = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const response = await apiFetch('/api/owner/alerts', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!isJsonResponse(response)) throw new Error('Alert service unavailable.');
+        const result = await parseJsonResponse<{ alerts?: AlertRecord[]; error?: string }>(response);
+        if (!response.ok) throw new Error(result.error || 'Unable to load owner alerts.');
+        if (!Array.isArray(result.alerts)) throw new Error('Alert service returned an invalid response.');
+        if (active) processAlertSnapshot(`owner:${uid}`, result.alerts);
+      } catch (error) {
+        if (active) {
+          console.error('[CarPing] Owner alert notification refresh failed:', error);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
 
+    void refreshOwnerAlerts();
+    const timer = window.setInterval(() => void refreshOwnerAlerts(), 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [firebaseUser, processAlertSnapshot]);
+
+  useEffect(() => {
+    if (!firebaseUser) {
+      setOrgIds([]);
+      return;
+    }
+    const uid = firebaseUser.uid;
     const unsubOrgMembers = onSnapshot(
       query(collection(db, 'organizationMembers'), where('userId', '==', uid)),
       (snap) => {
@@ -384,12 +412,8 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'organizationMembers')
     );
-
-    return () => {
-      unsubOwnerAlerts();
-      unsubOrgMembers();
-    };
-  }, [firebaseUser, processAlertSnapshot]);
+    return () => unsubOrgMembers();
+  }, [firebaseUser]);
 
   // Load conversation summaries through the authenticated API; conversation documents are server-only.
   useEffect(() => {
