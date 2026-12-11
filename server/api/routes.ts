@@ -658,6 +658,101 @@ export function createApiRouter(options: {
     }
   );
 
+  // Owner: Read/write only for the authenticated owner's private settings.
+  router.put('/owner/settings', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const idToken = req.idToken!;
+    const body = req.body as Record<string, unknown> | null;
+    const preferenceKeys = ['inAppAlerts', 'emailAlerts', 'smsAlerts', 'whatsappAlerts'] as const;
+    const privacyKeys = [
+      'allowAnonymousMessages',
+      'allowMaskedCalls',
+      'enableEmergencyNotifications',
+    ] as const;
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid owner settings payload.' });
+      return;
+    }
+
+    const allowedKeys = new Set([
+      'phone', 'whatsappNumber', 'preferredLanguage', 'preferences', 'privacySettings',
+    ]);
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+      res.status(400).json({ error: 'Unsupported owner settings field.' });
+      return;
+    }
+
+    const validatePrivatePhone = (value: unknown): string | null => {
+      if (typeof value !== 'string') return null;
+      const trimmed = value.trim();
+      if (!trimmed) return '';
+      const digits = trimmed.replace(/\D/g, '');
+      if (!/^[+0-9().\s-]+$/.test(trimmed) || digits.length < 7 || digits.length > 15) {
+        return null;
+      }
+      return trimmed;
+    };
+
+    const phone = validatePrivatePhone(body.phone);
+    const whatsappNumber = validatePrivatePhone(body.whatsappNumber);
+    const preferences = body.preferences as Record<string, unknown> | null;
+    const privacySettings = body.privacySettings as Record<string, unknown> | null;
+    const preferredLanguage = body.preferredLanguage;
+
+    if (
+      phone === null ||
+      whatsappNumber === null ||
+      !['en', 'hi', 'mr'].includes(String(preferredLanguage)) ||
+      !preferences || typeof preferences !== 'object' || Array.isArray(preferences) ||
+      !privacySettings || typeof privacySettings !== 'object' || Array.isArray(privacySettings) ||
+      preferenceKeys.some((key) => typeof preferences[key] !== 'boolean') ||
+      privacyKeys.some((key) => typeof privacySettings[key] !== 'boolean') ||
+      Object.keys(preferences).some((key) => !(preferenceKeys as readonly string[]).includes(key)) ||
+      Object.keys(privacySettings).some((key) => !(privacyKeys as readonly string[]).includes(key))
+    ) {
+      res.status(400).json({ error: 'Owner settings contain invalid values.' });
+      return;
+    }
+
+    try {
+      await commitWrites(
+        [
+          {
+            docPath: 'users/' + user.uid,
+            data: {
+              preferredLanguage,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: ['preferredLanguage', 'updatedAt'],
+          },
+          {
+            docPath: 'privateProfiles/' + user.uid,
+            data: {
+              userId: user.uid,
+              email: user.email,
+              phone,
+              whatsappNumber,
+              preferences,
+              privacySettings,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: [
+              'userId', 'email', 'phone', 'whatsappNumber',
+              'preferences', 'privacySettings', 'updatedAt',
+            ],
+          },
+        ],
+        idToken
+      );
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save owner settings.',
+      });
+    }
+  });
+
   // Bootstrap / Check current user role & admin status
   router.post('/auth/sync-session', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
