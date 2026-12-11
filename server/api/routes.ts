@@ -2032,7 +2032,7 @@ export function createApiRouter(options: {
       }
 
       const normalized = normalizePin(pinInput);
-      if (normalized.length < 8) {
+      if (normalized.length !== 12) {
         res.status(400).json({ error: 'Please enter the full 12-character activation PIN.' });
         return;
       }
