@@ -1,0 +1,8 @@
+{
+  "firestore": {
+    "database": "ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b",
+    "location": "asia-south1",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  }
+}
