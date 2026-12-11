@@ -757,7 +757,7 @@ export function OrdersPage() {
 }
 
 export function SettingsPage() {
-  const { firebaseUser, privateProfile, getIdToken } = useAuth();
+  const { firebaseUser, privateProfile, getIdToken, refreshUserSession } = useAuth();
   const { isEnabled } = useFeatureFlags();
   const { soundEnabled, setSoundEnabled, testSound } = useNotifications();
   const { language, setLanguage } = useLanguage();
@@ -818,6 +818,7 @@ export function SettingsPage() {
       if (!response.ok || !result.success) {
         throw new Error(result.error || 'Unable to save preferences.');
       }
+      await refreshUserSession();
       setSavedMsg('Preferences saved securely.');
       setTimeout(() => setSavedMsg(''), 3000);
     } catch (err) {
