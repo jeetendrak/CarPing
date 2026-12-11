@@ -9,7 +9,7 @@ CarPing keeps cloud Firestore deployment configuration separate for staging and 
 - `firebase.emulator.json` remains dedicated to local/CI emulator startup. It is not a cloud deployment manifest.
 - No `.firebaserc` alias is required; every cloud command below specifies its project explicitly.
 
-The staging database location is not recorded in the repository. Confirm it in Google Cloud/Firebase Console or with the Firebase CLI before any staging deployment. The production database ID and region are recorded in the repository configuration and README.
+The staging database location was confirmed in Google Cloud Console on 2026-12-11 as `asia-south1` (Mumbai). The production database ID and region are recorded in the repository configuration and README.
 
 ## Pre-deployment review
 
@@ -17,7 +17,7 @@ From the repository root:
 
 1. Confirm the active Google account has the intended Firebase project permissions.
 2. Confirm the selected project and database:
-   - Staging: project `carping-staging`, database `(default)`.
+   - Staging: project `carping-staging`, database `(default)`, region `asia-south1` (Mumbai).
    - Production: project `gen-lang-client-0377207349`, database `ai-studio-85d473f1-4691-4f07-aaed-8c7b4d5fd32b`, region `asia-south1`.
 3. Review the exact `firestore.rules` and `firestore.indexes.json` changes before deployment.
 4. Confirm the destination database exists and its location is correct. Do not create a replacement database as part of this procedure.
