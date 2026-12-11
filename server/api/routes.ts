@@ -2044,11 +2044,13 @@ export function createApiRouter(options: {
         const credentialRef = adminDb.doc(`tagActivationCredentials/${tagId}`);
         const vehicleRef = adminDb.doc(`vehicles/${vehicleId}`);
         const routingRef = adminDb.doc(`tagRouting/${tagId}`);
-        const [tagSnap, credentialSnap, vehicleSnap, routingSnap] = await Promise.all([
+        const inventoryQuery = adminDb.collection('tagInventory').where('tagId', '==', tagId).limit(1);
+        const [tagSnap, credentialSnap, vehicleSnap, routingSnap, inventorySnap] = await Promise.all([
           transaction.get(tagRef),
           transaction.get(credentialRef),
           transaction.get(vehicleRef),
           transaction.get(routingRef),
+          transaction.get(inventoryQuery),
         ]);
         if (!tagSnap.exists || !credentialSnap.exists) return { kind: 'not_found' as const };
         if (!vehicleSnap.exists) return { kind: 'vehicle_forbidden' as const };
@@ -2144,6 +2146,20 @@ export function createApiRouter(options: {
           status: 'active',
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
+        if (!inventorySnap.empty) {
+          transaction.set(inventorySnap.docs[0].ref, {
+            fulfilmentStatus: 'delivered',
+            assignmentStatus: 'activated',
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+        const orderId = sanitizeText(tag.orderId, 128);
+        if (orderId) {
+          transaction.set(adminDb.doc(`orders/${orderId}`), {
+            fulfilmentStatus: 'delivered',
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
         transaction.set(adminDb.doc(`auditLogs/${auditId}`), {
           auditId,
           actorId: user.uid,

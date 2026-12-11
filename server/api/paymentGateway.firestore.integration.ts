@@ -1353,6 +1353,8 @@ async function createPhysicalActivationFixture(options: {
   const vehicleOwnerUid = options.vehicleOwnerUid || ownerUid;
   const tagId = `tag_emulator_pin_txn_${suffix}`;
   const vehicleId = `vehicle_emulator_pin_txn_${suffix}`;
+  const orderId = `order_emulator_pin_txn_${suffix}`;
+  const inventoryId = `inventory_emulator_pin_txn_${suffix}`;
   const publicToken = `emulator-pin-token-${suffix}`;
   const publicTokenHash = createHash('sha256').update(publicToken).digest('hex');
   const pin = options.pin || 'ABCD2345EFGH';
@@ -1386,9 +1388,18 @@ async function createPhysicalActivationFixture(options: {
       publicToken,
       publicTokenHash,
       ownerId: ownerUid,
+      orderId,
       tagType: 'physical_car',
       status: 'pending_activation',
       paymentStatus: 'paid',
+    }),
+    db.doc(`orders/${orderId}`).set({
+      orderId, userId: ownerUid, paymentStatus: 'paid', fulfilmentStatus: 'processing',
+    }),
+    db.doc(`tagInventory/${inventoryId}`).set({
+      inventoryId, tagId, orderId, tagType: 'physical_car',
+      fulfilmentStatus: 'shipped', assignmentStatus: 'assigned',
+      createdAt: new Date(), updatedAt: new Date(),
     }),
     db.doc(`tagActivationCredentials/${tagId}`).set({
       tagId,
@@ -1411,7 +1422,7 @@ async function createPhysicalActivationFixture(options: {
       status: 'pending_activation',
     }),
   ]);
-  return { ownerUid, vehicleOwnerUid, tagId, vehicleId, publicTokenHash, pin };
+  return { ownerUid, vehicleOwnerUid, tagId, vehicleId, orderId, inventoryId, publicTokenHash, pin };
 }
 
 async function activatePhysicalTag(uid: string, tagId: string, vehicleId: string, pin: string) {
@@ -1457,6 +1468,10 @@ test('HTTP physical sticker activation atomically consumes a PIN and assigns its
   assert.equal(tag?.vehicleId, fixture.vehicleId);
   assert.equal((await db.doc(`publicTagIndex/${fixture.publicTokenHash}`).get()).data()?.status, 'active');
   assert.equal((await db.doc(`tagRouting/${fixture.tagId}`).get()).data()?.status, 'active');
+  const inventory = (await db.doc(`tagInventory/${fixture.inventoryId}`).get()).data();
+  assert.equal(inventory?.fulfilmentStatus, 'delivered');
+  assert.equal(inventory?.assignmentStatus, 'activated');
+  assert.equal((await db.doc(`orders/${fixture.orderId}`).get()).data()?.fulfilmentStatus, 'delivered');
 });
 
 test('HTTP physical sticker activation rejects reuse of a consumed PIN', async () => {
