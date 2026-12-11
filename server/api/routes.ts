@@ -658,6 +658,101 @@ export function createApiRouter(options: {
     }
   );
 
+  // Owner: Read/write only for the authenticated owner's private settings.
+  router.put('/owner/settings', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const user = req.user!;
+    const idToken = req.idToken!;
+    const body = req.body as Record<string, unknown> | null;
+    const preferenceKeys = ['inAppAlerts', 'emailAlerts', 'smsAlerts', 'whatsappAlerts'] as const;
+    const privacyKeys = [
+      'allowAnonymousMessages',
+      'allowMaskedCalls',
+      'enableEmergencyNotifications',
+    ] as const;
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid owner settings payload.' });
+      return;
+    }
+
+    const allowedKeys = new Set([
+      'phone', 'whatsappNumber', 'preferredLanguage', 'preferences', 'privacySettings',
+    ]);
+    if (Object.keys(body).some((key) => !allowedKeys.has(key))) {
+      res.status(400).json({ error: 'Unsupported owner settings field.' });
+      return;
+    }
+
+    const validatePrivatePhone = (value: unknown): string | null => {
+      if (typeof value !== 'string') return null;
+      const trimmed = value.trim();
+      if (!trimmed) return '';
+      const digits = trimmed.replace(/\D/g, '');
+      if (!/^[+0-9().\s-]+$/.test(trimmed) || digits.length < 7 || digits.length > 15) {
+        return null;
+      }
+      return trimmed;
+    };
+
+    const phone = validatePrivatePhone(body.phone);
+    const whatsappNumber = validatePrivatePhone(body.whatsappNumber);
+    const preferences = body.preferences as Record<string, unknown> | null;
+    const privacySettings = body.privacySettings as Record<string, unknown> | null;
+    const preferredLanguage = body.preferredLanguage;
+
+    if (
+      phone === null ||
+      whatsappNumber === null ||
+      !['en', 'hi', 'mr'].includes(String(preferredLanguage)) ||
+      !preferences || typeof preferences !== 'object' || Array.isArray(preferences) ||
+      !privacySettings || typeof privacySettings !== 'object' || Array.isArray(privacySettings) ||
+      preferenceKeys.some((key) => typeof preferences[key] !== 'boolean') ||
+      privacyKeys.some((key) => typeof privacySettings[key] !== 'boolean') ||
+      Object.keys(preferences).some((key) => !(preferenceKeys as readonly string[]).includes(key)) ||
+      Object.keys(privacySettings).some((key) => !(privacyKeys as readonly string[]).includes(key))
+    ) {
+      res.status(400).json({ error: 'Owner settings contain invalid values.' });
+      return;
+    }
+
+    try {
+      await commitWrites(
+        [
+          {
+            docPath: 'users/' + user.uid,
+            data: {
+              preferredLanguage,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: ['preferredLanguage', 'updatedAt'],
+          },
+          {
+            docPath: 'privateProfiles/' + user.uid,
+            data: {
+              userId: user.uid,
+              email: user.email,
+              phone,
+              whatsappNumber,
+              preferences,
+              privacySettings,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            mergeFields: [
+              'userId', 'email', 'phone', 'whatsappNumber',
+              'preferences', 'privacySettings', 'updatedAt',
+            ],
+          },
+        ],
+        idToken
+      );
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save owner settings.',
+      });
+    }
+  });
+
   // Bootstrap / Check current user role & admin status
   router.post('/auth/sync-session', requireAuth, async (req: AuthedRequest, res: Response) => {
     const user = req.user!;
@@ -1163,6 +1258,77 @@ export function createApiRouter(options: {
       });
     } catch (err) {
       respondWithMessagingError(res, err);
+    }
+  });
+
+  // Owner: list alerts through an authenticated, owner-scoped API.
+  router.get('/owner/alerts', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const records = await queryCollectionEqual('alerts', 'ownerId', req.user.uid, req.idToken);
+      const alerts = records
+        .filter((record) => typeof record.alertId === 'string' && record.ownerId === req.user!.uid)
+        .sort((a, b) => {
+          const toMillis = (value: unknown) => {
+            if (value instanceof Date) return value.getTime();
+            if (typeof value === 'string' || typeof value === 'number') {
+              const parsed = typeof value === 'number' ? value : Date.parse(value);
+              return Number.isFinite(parsed) ? parsed : 0;
+            }
+            if (value && typeof value === 'object' && 'toMillis' in value &&
+              typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+              return (value as { toMillis: () => number }).toMillis();
+            }
+            return 0;
+          };
+          return toMillis(b.createdAt) - toMillis(a.createdAt);
+        });
+      res.json({ alerts });
+    } catch (error) {
+      console.error('[CarPing] Owner alert listing failed:', error);
+      res.status(503).json({ error: 'Alerts are temporarily unavailable.' });
+    }
+  });
+
+  // Owner: resolve legacy alert-only records without exposing direct client writes.
+  router.post('/owner/alerts/:alertId/resolve', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const alertId = sanitizeText(req.params.alertId, 128);
+    if (!alertId) {
+      res.status(400).json({ error: 'Invalid alert.' });
+      return;
+    }
+    try {
+      const alert = await getDocByPath(`alerts/${alertId}`, req.idToken);
+      if (!alert || alert.ownerId !== req.user.uid || alert.alertId !== alertId) {
+        res.status(404).json({ error: 'Alert unavailable.' });
+        return;
+      }
+      if (typeof alert.conversationId === 'string' && alert.conversationId) {
+        res.status(409).json({ error: 'Resolve this alert through its conversation.' });
+        return;
+      }
+      if (!['resolved', 'closed'].includes(String(alert.status))) {
+        await commitWrites([{
+          docPath: `alerts/${alertId}`,
+          data: {
+            status: 'resolved',
+            resolvedAt: SERVER_TIMESTAMP_SENTINEL,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          mergeFields: ['status', 'resolvedAt', 'updatedAt'],
+        }], req.idToken);
+      }
+      res.json({ success: true, alertId, status: 'resolved' });
+    } catch (error) {
+      console.error('[CarPing] Legacy alert resolution failed:', error);
+      res.status(503).json({ error: 'Unable to resolve this alert right now.' });
     }
   });
 
@@ -1866,7 +2032,7 @@ export function createApiRouter(options: {
       }
 
       const normalized = normalizePin(pinInput);
-      if (normalized.length < 8) {
+      if (normalized.length !== 12) {
         res.status(400).json({ error: 'Please enter the full 12-character activation PIN.' });
         return;
       }
@@ -1878,11 +2044,13 @@ export function createApiRouter(options: {
         const credentialRef = adminDb.doc(`tagActivationCredentials/${tagId}`);
         const vehicleRef = adminDb.doc(`vehicles/${vehicleId}`);
         const routingRef = adminDb.doc(`tagRouting/${tagId}`);
-        const [tagSnap, credentialSnap, vehicleSnap, routingSnap] = await Promise.all([
+        const inventoryQuery = adminDb.collection('tagInventory').where('tagId', '==', tagId).limit(1);
+        const [tagSnap, credentialSnap, vehicleSnap, routingSnap, inventorySnap] = await Promise.all([
           transaction.get(tagRef),
           transaction.get(credentialRef),
           transaction.get(vehicleRef),
           transaction.get(routingRef),
+          transaction.get(inventoryQuery),
         ]);
         if (!tagSnap.exists || !credentialSnap.exists) return { kind: 'not_found' as const };
         if (!vehicleSnap.exists) return { kind: 'vehicle_forbidden' as const };
@@ -1978,6 +2146,20 @@ export function createApiRouter(options: {
           status: 'active',
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
+        if (!inventorySnap.empty) {
+          transaction.set(inventorySnap.docs[0].ref, {
+            fulfilmentStatus: 'delivered',
+            assignmentStatus: 'activated',
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
+        const orderId = sanitizeText(tag.orderId, 128);
+        if (orderId) {
+          transaction.set(adminDb.doc(`orders/${orderId}`), {
+            fulfilmentStatus: 'delivered',
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
         transaction.set(adminDb.doc(`auditLogs/${auditId}`), {
           auditId,
           actorId: user.uid,

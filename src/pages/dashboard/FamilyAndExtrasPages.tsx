@@ -757,7 +757,7 @@ export function OrdersPage() {
 }
 
 export function SettingsPage() {
-  const { firebaseUser, profile, privateProfile } = useAuth();
+  const { firebaseUser, privateProfile, getIdToken, refreshUserSession } = useAuth();
   const { isEnabled } = useFeatureFlags();
   const { soundEnabled, setSoundEnabled, testSound } = useNotifications();
   const { language, setLanguage } = useLanguage();
@@ -781,6 +781,7 @@ export function SettingsPage() {
     }
   );
   const [savedMsg, setSavedMsg] = useState('');
+  const [saveError, setSaveError] = useState('');
 
   useEffect(() => {
     if (privateProfile) {
@@ -794,20 +795,35 @@ export function SettingsPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser) return;
-    await updateDoc(doc(db, 'users', firebaseUser.uid), {
-      fullName: profile?.fullName || firebaseUser.displayName || 'CarPing User',
-      preferredLanguage: language,
-      updatedAt: serverTimestamp(),
-    });
-    await updateDoc(doc(db, 'privateProfiles', firebaseUser.uid), {
-      phone,
-      whatsappNumber,
-      preferences: prefs,
-      privacySettings: privacy,
-      updatedAt: serverTimestamp(),
-    });
-    setSavedMsg('Preferences saved securely.');
-    setTimeout(() => setSavedMsg(''), 3000);
+    setSavedMsg('');
+    setSaveError('');
+    try {
+      const idToken = await getIdToken();
+      if (!idToken) throw new Error('Your session has expired. Please sign in again.');
+      const response = await apiFetch('/api/owner/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + idToken,
+        },
+        body: JSON.stringify({
+          phone,
+          whatsappNumber,
+          preferredLanguage: language,
+          preferences: prefs,
+          privacySettings: privacy,
+        }),
+      });
+      const result = await parseJsonResponse<{ success?: boolean; error?: string }>(response);
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || 'Unable to save preferences.');
+      }
+      await refreshUserSession();
+      setSavedMsg('Preferences saved securely.');
+      setTimeout(() => setSavedMsg(''), 3000);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Unable to save preferences.');
+    }
   };
 
   const visitorPermissionItems = [
@@ -834,6 +850,11 @@ export function SettingsPage() {
         {savedMsg && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-medium text-emerald-900">
             {savedMsg}
+          </div>
+        )}
+        {saveError && (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800">
+            {saveError}
           </div>
         )}
 

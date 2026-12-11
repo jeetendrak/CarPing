@@ -1353,6 +1353,8 @@ async function createPhysicalActivationFixture(options: {
   const vehicleOwnerUid = options.vehicleOwnerUid || ownerUid;
   const tagId = `tag_emulator_pin_txn_${suffix}`;
   const vehicleId = `vehicle_emulator_pin_txn_${suffix}`;
+  const orderId = `order_emulator_pin_txn_${suffix}`;
+  const inventoryId = `inventory_emulator_pin_txn_${suffix}`;
   const publicToken = `emulator-pin-token-${suffix}`;
   const publicTokenHash = createHash('sha256').update(publicToken).digest('hex');
   const pin = options.pin || 'ABCD2345EFGH';
@@ -1386,9 +1388,18 @@ async function createPhysicalActivationFixture(options: {
       publicToken,
       publicTokenHash,
       ownerId: ownerUid,
+      orderId,
       tagType: 'physical_car',
       status: 'pending_activation',
       paymentStatus: 'paid',
+    }),
+    db.doc(`orders/${orderId}`).set({
+      orderId, userId: ownerUid, paymentStatus: 'paid', fulfilmentStatus: 'processing',
+    }),
+    db.doc(`tagInventory/${inventoryId}`).set({
+      inventoryId, tagId, orderId, tagType: 'physical_car',
+      fulfilmentStatus: 'shipped', assignmentStatus: 'assigned',
+      createdAt: new Date(), updatedAt: new Date(),
     }),
     db.doc(`tagActivationCredentials/${tagId}`).set({
       tagId,
@@ -1411,7 +1422,7 @@ async function createPhysicalActivationFixture(options: {
       status: 'pending_activation',
     }),
   ]);
-  return { ownerUid, vehicleOwnerUid, tagId, vehicleId, publicTokenHash, pin };
+  return { ownerUid, vehicleOwnerUid, tagId, vehicleId, orderId, inventoryId, publicTokenHash, pin };
 }
 
 async function activatePhysicalTag(uid: string, tagId: string, vehicleId: string, pin: string) {
@@ -1424,6 +1435,21 @@ async function activatePhysicalTag(uid: string, tagId: string, vehicleId: string
     body: JSON.stringify({ tagInput: tagId, activationPin: pin, vehicleId }),
   });
 }
+
+test('HTTP physical sticker activation rejects incomplete PINs before counting an attempt', async () => {
+  const fixture = await createPhysicalActivationFixture();
+  const response = await activatePhysicalTag(
+    fixture.ownerUid,
+    fixture.tagId,
+    fixture.vehicleId,
+    fixture.pin.slice(0, 8)
+  );
+  assert.equal(response.status, 400, await response.text());
+  const credential = (await db.doc(`tagActivationCredentials/${fixture.tagId}`).get()).data();
+  assert.equal(credential?.status, 'pending');
+  assert.equal(credential?.failedAttempts, 0);
+  assert.equal((await db.doc(`qrTags/${fixture.tagId}`).get()).data()?.status, 'pending_activation');
+});
 
 test('HTTP physical sticker activation atomically consumes a PIN and assigns its owner', async () => {
   const fixture = await createPhysicalActivationFixture({ legacyPinHash: true });
@@ -1442,6 +1468,10 @@ test('HTTP physical sticker activation atomically consumes a PIN and assigns its
   assert.equal(tag?.vehicleId, fixture.vehicleId);
   assert.equal((await db.doc(`publicTagIndex/${fixture.publicTokenHash}`).get()).data()?.status, 'active');
   assert.equal((await db.doc(`tagRouting/${fixture.tagId}`).get()).data()?.status, 'active');
+  const inventory = (await db.doc(`tagInventory/${fixture.inventoryId}`).get()).data();
+  assert.equal(inventory?.fulfilmentStatus, 'delivered');
+  assert.equal(inventory?.assignmentStatus, 'activated');
+  assert.equal((await db.doc(`orders/${fixture.orderId}`).get()).data()?.fulfilmentStatus, 'delivered');
 });
 
 test('HTTP physical sticker activation rejects reuse of a consumed PIN', async () => {
@@ -1671,6 +1701,75 @@ test('HTTP Razorpay webhook uses the Firestore transaction under concurrent dupl
   assert.ok(replayReceipts.size >= 1);
 });
 
+test('HTTP Razorpay webhook atomically fulfils a physical sticker with a private activation credential and inventory record', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = 'ord_emulator_physical_fulfilment_' + suffix;
+  const providerOrderId = 'order_emulator_physical_fulfilment_' + suffix;
+  const providerPaymentId = 'pay_emulator_physical_fulfilment_' + suffix;
+  await db.doc('orders/' + orderId).set({
+    orderId, userId: 'emulator-customer',
+    items: [{ productId: 'prod_physical_qr', tagType: 'physical_car', tagCount: 1, quantity: 1 }],
+    totalAmount: 149, currency: 'INR', paymentStatus: 'pending', fulfilmentStatus: 'pending',
+    paymentGatewayId: 'razorpay', selectedGateway: 'razorpay', paymentGatewayMode: 'sandbox',
+    credentialVersionId: CREDENTIAL_VERSION_ID, providerOrderId,
+    shippingDetails: { fullName: 'Emulator Customer', addressLine: 'Test Address', pincode: '411001' },
+  });
+  const response = await postRazorpayWebhook(razorpayCapturedPayload(orderId, providerOrderId, providerPaymentId));
+  const responseText = await response.text();
+  assert.equal(response.status, 200, responseText);
+  const body = JSON.parse(responseText) as { paymentId?: string };
+  assert.equal(body.paymentId, 'rp_' + providerPaymentId);
+  const order = (await db.doc('orders/' + orderId).get()).data();
+  assert.equal(order?.paymentStatus, 'paid');
+  assert.equal(order?.fulfilmentStatus, 'processing');
+  const tags = await db.collection('qrTags').where('orderId', '==', orderId).get();
+  assert.equal(tags.size, 1);
+  const tag = tags.docs[0].data();
+  assert.equal(tag.tagType, 'physical_car');
+  assert.equal(tag.status, 'pending_activation');
+  assert.equal(tag.paymentStatus, 'paid');
+  const credential = (await db.doc('tagActivationCredentials/' + tag.tagId).get()).data();
+  assert.ok(credential?.activationPinHash);
+  assert.ok(credential?.pinSalt);
+  assert.equal(credential?.status, 'pending');
+  assert.equal('activationPinFormatted' in (credential || {}), false);
+  assert.equal('activationPin' in (credential || {}), false);
+  const inventory = await db.collection('tagInventory').where('tagId', '==', tag.tagId).get();
+  assert.equal(inventory.size, 1);
+  assert.equal(inventory.docs[0].data().orderId, orderId);
+  assert.equal(inventory.docs[0].data().fulfilmentStatus, 'packaged');
+  assert.equal(inventory.docs[0].data().assignmentStatus, 'assigned');
+});
+test('concurrent duplicate physical Razorpay webhooks create one tag, one PIN credential, and one inventory record', async () => {
+  const suffix = cryptoRandomSuffix();
+  const orderId = 'ord_emulator_physical_duplicate_' + suffix;
+  const providerOrderId = 'order_emulator_physical_duplicate_' + suffix;
+  const providerPaymentId = 'pay_emulator_physical_duplicate_' + suffix;
+  await db.doc('orders/' + orderId).set({
+    orderId, userId: 'emulator-customer',
+    items: [{ productId: 'prod_physical_qr', tagType: 'physical_car', tagCount: 1, quantity: 1 }],
+    totalAmount: 149, currency: 'INR', paymentStatus: 'pending', fulfilmentStatus: 'pending',
+    paymentGatewayId: 'razorpay', selectedGateway: 'razorpay', paymentGatewayMode: 'sandbox',
+    credentialVersionId: CREDENTIAL_VERSION_ID, providerOrderId,
+    shippingDetails: { fullName: 'Emulator Customer', addressLine: 'Test Address', pincode: '411001' },
+  });
+  const payload = razorpayCapturedPayload(orderId, providerOrderId, providerPaymentId);
+  const responses = await Promise.all([postRazorpayWebhook(payload), postRazorpayWebhook(payload)]);
+  const bodies = await Promise.all(responses.map(async (response) => ({ status: response.status, body: await response.json() as { alreadyProcessed?: boolean } })));
+  assert.deepEqual(bodies.map((item) => item.status), [200, 200]);
+  assert.equal(bodies.some((item) => item.body.alreadyProcessed), true);
+  const tags = await db.collection('qrTags').where('orderId', '==', orderId).get();
+  assert.equal(tags.size, 1);
+  const tag = tags.docs[0].data();
+  const credentials = await db.collection('tagActivationCredentials').where('tagId', '==', tag.tagId).get();
+  const inventory = await db.collection('tagInventory').where('tagId', '==', tag.tagId).get();
+  assert.equal(credentials.size, 1);
+  assert.equal(inventory.size, 1);
+  assert.equal(credentials.docs[0].data().status, 'pending');
+  assert.equal(inventory.docs[0].data().fulfilmentStatus, 'packaged');
+  const claim = await db.doc('paymentFulfilmentClaims/rp_' + providerPaymentId).get();
+  assert.equal(claim.exists, true);
+});
 test('mock notification dispatch is durable, idempotent, private, and never sends provider traffic', async () => {
   const keys = ['CARPING_NOTIFICATION_MODE', 'META_WHATSAPP_PHONE_NUMBER_ID', 'META_WHATSAPP_API_VERSION', 'META_WHATSAPP_ACCESS_TOKEN', 'META_WHATSAPP_ALERT_TEMPLATE', 'META_WHATSAPP_LANGUAGE'];
   const prior = new Map(keys.map((key) => [key, process.env[key]]));

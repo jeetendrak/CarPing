@@ -1,21 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import {
-  collection,
-  query,
-  where,
-  onSnapshot,
-  doc,
-  updateDoc,
-  serverTimestamp,
-} from 'firebase/firestore';
 import { Send, CheckCircle2, MessageSquare } from 'lucide-react';
 import { DashboardLayout } from '../../layouts/DashboardLayout.tsx';
 import { FeatureGate } from '../../components/FeatureGate.tsx';
 import { useAuth } from '../../contexts/AuthContext.tsx';
 import { useFeatureFlags } from '../../contexts/FeatureFlagsContext.tsx';
 import { useNotifications } from '../../contexts/NotificationContext.tsx';
-import { db, handleFirestoreError, OperationType } from '../../services/firebase.ts';
 import { toEpochMillis } from '../../services/tagFallback.ts';
 import { apiFetch, isJsonResponse, parseJsonResponse } from '../../services/apiClient.ts';
 import {
@@ -59,17 +49,37 @@ export function AlertsPage() {
   const [alertActionError, setAlertActionError] = useState('');
 
   useEffect(() => {
-    if (!firebaseUser) return;
-    const unsub = onSnapshot(
-      query(collection(db, 'alerts'), where('ownerId', '==', firebaseUser.uid)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as AlertRecord);
-        list.sort((a, b) => toEpochMillis(b.createdAt) - toEpochMillis(a.createdAt));
-        setAlerts(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'alerts')
-    );
-    return () => unsub();
+    if (!firebaseUser) {
+      setAlerts([]);
+      return;
+    }
+    let active = true;
+    const loadAlerts = async () => {
+      try {
+        const idToken = await firebaseUser.getIdToken();
+        const response = await apiFetch('/api/owner/alerts', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!isJsonResponse(response)) throw new Error('Alert service unavailable.');
+        const result = await parseJsonResponse<{ alerts?: AlertRecord[]; error?: string }>(response);
+        if (!response.ok) throw new Error(result.error || 'Unable to load alerts.');
+        if (!Array.isArray(result.alerts)) throw new Error('Alert service returned an invalid response.');
+        if (active) {
+          const list = result.alerts;
+          list.sort((a, b) => toEpochMillis(b.createdAt) - toEpochMillis(a.createdAt));
+          setAlerts(list);
+          setAlertActionError('');
+        }
+      } catch (error) {
+        if (active) setAlertActionError(error instanceof Error ? error.message : 'Unable to load alerts.');
+      }
+    };
+    void loadAlerts();
+    const timer = window.setInterval(() => void loadAlerts(), 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [firebaseUser]);
 
   const markResolved = async (alert: AlertRecord) => {
@@ -85,18 +95,23 @@ export function AlertsPage() {
         const result = await parseJsonResponse<{ error?: string }>(response);
         if (!response.ok) throw new Error(result.error || 'Unable to resolve conversation.');
       } else {
-        // Legacy alert-only records have no parent conversation to project from.
-        await updateDoc(doc(db, 'alerts', alert.alertId), {
-          status: 'resolved',
-          resolvedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        if (!firebaseUser) throw new Error('Authentication required. Please sign in again.');
+        const idToken = await firebaseUser.getIdToken();
+        const response = await apiFetch(
+          `/api/owner/alerts/${encodeURIComponent(alert.alertId)}/resolve`,
+          { method: 'POST', headers: { Authorization: `Bearer ${idToken}` } },
+        );
+        if (!isJsonResponse(response)) throw new Error('Alert service unavailable.');
+        const result = await parseJsonResponse<{ error?: string }>(response);
+        if (!response.ok) throw new Error(result.error || 'Unable to resolve alert.');
       }
+      setAlerts((current) => current.map((item) =>
+        item.alertId === alert.alertId
+          ? { ...item, status: 'resolved', resolvedAt: new Date(), updatedAt: new Date() }
+          : item
+      ));
       setAlertActionError('');
     } catch (err) {
-      if (!alert.conversationId && err instanceof Error) {
-        handleFirestoreError(err, OperationType.UPDATE, `alerts/${alert.alertId}`);
-      }
       setAlertActionError(err instanceof Error ? err.message : 'Unable to resolve alert.');
     }
   };
