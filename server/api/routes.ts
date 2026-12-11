@@ -1261,6 +1261,77 @@ export function createApiRouter(options: {
     }
   });
 
+  // Owner: list alerts through an authenticated, owner-scoped API.
+  router.get('/owner/alerts', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    try {
+      const records = await queryCollectionEqual('alerts', 'ownerId', req.user.uid, req.idToken);
+      const alerts = records
+        .filter((record) => typeof record.alertId === 'string' && record.ownerId === req.user!.uid)
+        .sort((a, b) => {
+          const toMillis = (value: unknown) => {
+            if (value instanceof Date) return value.getTime();
+            if (typeof value === 'string' || typeof value === 'number') {
+              const parsed = typeof value === 'number' ? value : Date.parse(value);
+              return Number.isFinite(parsed) ? parsed : 0;
+            }
+            if (value && typeof value === 'object' && 'toMillis' in value &&
+              typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+              return (value as { toMillis: () => number }).toMillis();
+            }
+            return 0;
+          };
+          return toMillis(b.createdAt) - toMillis(a.createdAt);
+        });
+      res.json({ alerts });
+    } catch (error) {
+      console.error('[CarPing] Owner alert listing failed:', error);
+      res.status(503).json({ error: 'Alerts are temporarily unavailable.' });
+    }
+  });
+
+  // Owner: resolve legacy alert-only records without exposing direct client writes.
+  router.post('/owner/alerts/:alertId/resolve', requireAuth, async (req: AuthedRequest, res: Response) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const alertId = sanitizeText(req.params.alertId, 128);
+    if (!alertId) {
+      res.status(400).json({ error: 'Invalid alert.' });
+      return;
+    }
+    try {
+      const alert = await getDocByPath(`alerts/${alertId}`, req.idToken);
+      if (!alert || alert.ownerId !== req.user.uid || alert.alertId !== alertId) {
+        res.status(404).json({ error: 'Alert unavailable.' });
+        return;
+      }
+      if (typeof alert.conversationId === 'string' && alert.conversationId) {
+        res.status(409).json({ error: 'Resolve this alert through its conversation.' });
+        return;
+      }
+      if (!['resolved', 'closed'].includes(String(alert.status))) {
+        await commitWrites([{
+          docPath: `alerts/${alertId}`,
+          data: {
+            status: 'resolved',
+            resolvedAt: SERVER_TIMESTAMP_SENTINEL,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          mergeFields: ['status', 'resolvedAt', 'updatedAt'],
+        }], req.idToken);
+      }
+      res.json({ success: true, alertId, status: 'resolved' });
+    } catch (error) {
+      console.error('[CarPing] Legacy alert resolution failed:', error);
+      res.status(503).json({ error: 'Unable to resolve this alert right now.' });
+    }
+  });
+
   router.get('/conversations', requireAuth, async (req: AuthedRequest, res: Response) => {
     if (!req.user) {
       res.status(401).json({ error: 'Authentication required.' });
